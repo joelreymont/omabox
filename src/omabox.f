@@ -15,13 +15,11 @@
 \ while the service is released and under the daemon lock, the new root
 \ inspected, the config written and the journal, where there is one,
 \ made to adopt the root.
-\ setup is Rust's, with the Omarchy widget linked once its options are
-\ parsed whole and before the config, so a refused link makes no
-\ ~/Dropbox: the config made or loaded and its state prepared, a
-\ browser login exchanged and checked against the account and remote
-\ root while the service still syncs, then, with the service released
-\ and under the daemon lock, the journal bound, the refresh token
-\ stored and a new config written.
+\ setup is Rust's, less the widget, which the install copies: the config
+\ made or loaded and its state prepared, a browser login exchanged and
+\ checked against the account and remote root while the service still
+\ syncs, then, with the service released and under the daemon lock, the
+\ journal bound, the refresh token stored and a new config written.
 \ From just before the release until the window closes after the restore
 \ drive and any recovery drive, SIGINT, SIGTERM and SIGHUP are caught
 \ through SIGNAL's pipe: one ends the window at its next step as a failure
@@ -48,8 +46,6 @@ require src/lib/unicode/class.f
 require src/lib/vector.f
 require src/lib/secret.f
 require src/lib/json/write.f
-require src/lib/json/value.f
-require src/lib/json/read.f
 require src/lib/signal.f
 require src/lib/at-exit.f
 require src/lib/process.f
@@ -100,12 +96,6 @@ public
 -101117
    s" could not inspect the Omabox journal before changing the sync root"
    ERROR:CODE E-INSPECT-JOURNAL
--101118
-   s" ~/.config/omarchy/plugins/local.omabox is not the Omabox widget's link"
-   ERROR:CODE E-WIDGET-TAKEN
--101119 s" HOME must be an absolute path to link the Omarchy widget"
-   ERROR:CODE E-NO-HOME
--101120 s" could not link the Omarchy widget" ERROR:CODE E-LINK-WIDGET
 
 private
 
@@ -354,27 +344,6 @@ ARENA JOURNALS JOURNAL:journal
    root LOG:TEXT+
    s" Create the directory, or pass --sync-root PATH." HELP
    E-CREATE-DEFAULT-ROOT cause FAIL ;
-
-: WIDGET-TAKEN ( str -- )
-   {: link:str :}
-   LOG-OPEN link LOG:TEXT+
-   s"  is not the Omabox widget's link" LOG:TEXT+
-   s" Move what is there, then run `omabox setup` again." HELP
-   E-WIDGET-TAKEN 0 FAIL ;
-
-: NO-HOME ( -- )
-   LOG-OPEN s" HOME must be an absolute path to link the Omarchy" LOG:TEXT+
-   s"  widget" LOG:TEXT+
-   s" Set HOME, then run `omabox setup` again." HELP
-   E-NO-HOME 0 FAIL ;
-
-: LINK-FAILED ( str n -- )
-   {: link:str cause:n :}
-   LOG-OPEN s" could not link the Omarchy widget at " LOG:TEXT+
-   link LOG:TEXT+
-   s" Make ~/.config/omarchy/plugins a writable folder," HELP
-   s"  then run `omabox setup` again." LOG:TEXT+
-   E-LINK-WIDGET cause FAIL ;
 
 \ Whether code lies in the block from first down to last.
 : IN? ( n n n -- bool )
@@ -833,27 +802,11 @@ ARENA JOURNALS JOURNAL:journal
    u 0= if false exit then
    a c@ [char] / = ;
 
-\ dir/name, joined as PathBuf::join: no second separator.
-: IN-DIR ( str str ^ARENA:arena -- str )
-   {: d:str name:str ar :}
-   d d str> + 1- c@ [char] / <> if s" /" ar FOLLOWED then
-   name ar FOLLOWED ;
-
-\ The home where it is absolute; fail, which throws, refuses a missing
-\ or relative one.
-: ABSOLUTE-HOME ( option<str> [ -- ] -- str )
-   {: home fail :}
-   home MATCH option
-      some OF ENDOF
-      none OF s" " ENDOF
-   ;MATCH {: h :}
-   h ABSOLUTE? 0= if fail execute then
-   h ;
-
-\ HOME from the environment, none where unset.
-: HOME-ENV ( -- option<str> )
-   s" HOME" GETENV {: h:str :}
-   h str> drop NULL-PTR = if NO-STR else h OPTION:SOME then ;
+\ dir/Dropbox, joined as PathBuf::join: no second separator.
+: DROPBOX-IN ( str ^ARENA:arena -- str )
+   {: h ar :}
+   h h str> + 1- c@ [char] / <> if s" /" ar FOLLOWED then
+   s" Dropbox" ar FOLLOWED ;
 
 \ The directory made 0700, under the umask; an entry already there
 \ stays, as Rust's AlreadyExists does.
@@ -870,91 +823,22 @@ ARENA JOURNALS JOURNAL:journal
 \ Rust's create_default_sync_root for the home: home/Dropbox.
 : HOME-ROOT ( option<str> ^ARENA:arena -- str )
    {: home ar :}
-   home [: NO-DEFAULT-ROOT ;] ABSOLUTE-HOME
-   s" Dropbox" ar IN-DIR {: root :}
+   home MATCH option
+      some OF ENDOF
+      none OF NO-DEFAULT-ROOT ENDOF
+   ;MATCH {: h :}
+   h ABSOLUTE? 0= if NO-DEFAULT-ROOT then
+   h ar DROPBOX-IN {: root :}
    root MADE
    root ;
-
-\ The errno behind a code FS threw: FS:ERRNO for E-FS-IO, else
-\ STAT-CAUSE's.
-: FS-CAUSE ( n -- n )
-   {: code:n :}
-   code E-FS-IO = if FS:ERRNO exit then
-   code STAT-CAUSE ;
-
-\ The widget the package installs.
-: WIDGET ( -- str ) s" /usr/share/omabox/omarchy/plugins/local.omabox" ;
-
-\ Omarchy's plugins folder under the home: Omarchy reads $HOME/.config,
-\ never XDG_CONFIG_HOME (omarchy-plugin-add:14).
-: PLUGINS-DIR ( option<str> ^ARENA:arena -- str )
-   {: home ar :}
-   home [: NO-HOME ;] ABSOLUTE-HOME
-   s" .config/omarchy/plugins" ar IN-DIR ;
-
-\ Whether the open manifest of size bytes is a JSON object whose "id"
-\ is the string "local.omabox"; file is closed whatever it answers.
-: OWN-MANIFEST? ( fd n ^ARENA:arena -- bool )
-   {: file:fd size:n ar :}
-   NULL-PTR [: drop ar ARENA:ALLOCATOR 0 [type] u8 VEC:NEW ;] catch {: b code:n :}
-   code 0<> if file FD>N FS:CLOSE-FD drop  code throw then
-   file b size FS:READ-SIZED
-   b VEC:BYTES JSON:PARSE {: v :}
-   v JSON:OBJECT? 0= if false exit then
-   v s" id" JSON:FIND MATCH option
-      some OF s" local.omabox" JSON:STRING= ENDOF
-      none OF false ENDOF
-   ;MATCH ;
-
-\ Whether link is a folder whose manifest.json OWN-MANIFEST? accepts,
-\ as Rust's setup installed; one it cannot read or parse is false.
-: WIDGET-FOLDER? ( str ^ARENA:arena -- bool )
-   {: link ar :}
-   link s" manifest.json" ar IN-DIR {: p :}
-   false [: drop p FS:OPEN-SIZED if ar OWN-MANIFEST? else 2drop false then ;]
-   catch {: own code:n :}
-   code 0= if own exit then
-   code E-FS-OPEN = code E-FS-STAT = or code E-FS-IO = or code E-FS-PATH = or
-   code E-MEM-MAP = or if false exit then
-   code JSON:INPUT-FAULT? code JSON:E-MEMBER = or if false exit then
-   code throw ;
-
-\ Whether the widget is at link: its link, or a folder WIDGET-FOLDER?
-\ accepts; false only for ENOENT. Anything else there is WIDGET-TAKEN.
-: WIDGET-THERE? ( str ^ARENA:arena -- bool )
-   {: link ar :}
-   link ar CONFIG:READLINK MATCH option
-      some OF WIDGET STR:= 0= if link WIDGET-TAKEN then true ENDOF
-      none OF false ENDOF
-   ;MATCH if true exit then
-   FS:ERRNO FS:EINVAL = if
-      link ar WIDGET-FOLDER? if true exit then
-      link WIDGET-TAKEN
-   then
-   FS:ERRNO FS:ENOENT <> if link FS:ERRNO LINK-FAILED then
-   false ;
-
-\ The folders to dir and the widget's link at link, made.
-: WIDGET-MADE ( str str -- )
-   {: dir link :}
-   [: dir FS:MAKE-DIRS WIDGET link FS:MAKE-SYMLINK ;] catch
-   {: code:n :}
-   code 0<> if link code FS-CAUSE LINK-FAILED then ;
-
-\ The widget linked under the home, where its link, or the folder Rust's
-\ setup installed in its place, is not already there.
-: HOME-WIDGET ( option<str> ^ARENA:arena -- )
-   {: home ar :}
-   home ar PLUGINS-DIR {: dir :}
-   dir s" local.omabox" ar IN-DIR {: link :}
-   link ar WIDGET-THERE? if exit then
-   dir link WIDGET-MADE ;
 
 \ HOME/Dropbox, made where missing; a root named with --sync-root
 \ must already exist, so a mistyped one fails instead.
 : DEFAULT-ROOT ( ^ARENA:arena -- str )
    {: ar :}
-   HOME-ENV ar HOME-ROOT ;
+   s" HOME" GETENV {: h:str :}
+   h str> drop NULL-PTR = if NO-STR else h OPTION:SOME then
+   ar HOME-ROOT ;
 
 \ The index of the first LF in the bytes from..to, or -1.
 : LF-AT ( ^u8 n n -- n )
@@ -1645,7 +1529,6 @@ FSM:DEFINE CLOSING ( ^window ) close-state heard
    {: o s ar :}
    o SETUP-OPTIONS-UNMAKE {: r i f :}
    f FILE-CHECKED
-   HOME-ENV ar HOME-WIDGET
    i ar SETUP-CONFIG {: c w:bool :}
    c STATE-PREPARED
    c r f ar AUTHORIZE {: a :}

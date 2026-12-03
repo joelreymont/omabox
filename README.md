@@ -15,14 +15,28 @@ untouched locally and skips syncing them: names ending in `.DS_Store`,
 
 ## Install
 
-Omabox ships as an Arch package for aarch64. On an aarch64 machine, build and
-install it from `packaging/arch`; the PKGBUILD fetches Omabox's release tag and
-Habu at a pinned commit, and builds that Habu with the `hb` on your `PATH`:
+Omabox runs on Linux and installs for one user, without root, from a build of
+this repository. It needs mbedTLS 4, SQLite and libsecret's `secret-tool` (on
+Arch, `pacman -S --needed mbedtls sqlite libsecret`) and a checkout of
+[Habu](https://github.com/joelreymont/habu) at the commit `habu-revision`
+names, with its `bin/hb` built as Habu's `docs/bootstrap.md` says. From this
+repository's root, with `HABU` naming that checkout:
 
 ```bash
-cd packaging/arch
-makepkg -si
+mkdir -p bin ~/.local/bin ~/.config/systemd/user \
+  ~/.config/omarchy/plugins/local.omabox
+$HABU/bin/hb --load $HABU/tools/hb-build.f -- src/omaboxd.f -o bin/omaboxd
+$HABU/bin/hb --load $HABU/tools/hb-build.f -- src/omabox.f -o bin/omabox
+install -m 755 bin/omabox bin/omaboxd ~/.local/bin/
+install -m 644 packaging/systemd/omabox.service ~/.config/systemd/user/
+install -m 644 packaging/omarchy/plugins/local.omabox/{manifest.json,Panel.qml,Status.qml} \
+  ~/.config/omarchy/plugins/local.omabox/
+systemctl --user daemon-reload
 ```
+
+This installs `omabox` and `omaboxd` in `~/.local/bin`, the systemd user unit
+`omabox.service` and the Omarchy widget `local.omabox`. `~/.local/bin` must be
+on `PATH`, because the widget runs `omabox`.
 
 Create a Dropbox API app and copy its public app key. Omabox neither needs nor
 accepts the app secret. Then:
@@ -33,17 +47,12 @@ omabox service enable
 omabox service start
 ```
 
-Setup links the Omarchy widget, `~/.config/omarchy/plugins/local.omabox`, to
-the packaged one, then runs the browser login. It syncs `~/Dropbox`, creating
-it if missing; pass `--sync-root PATH` to sync another existing directory
-instead.
+Setup runs the browser login. It syncs `~/Dropbox`, creating it if missing;
+pass `--sync-root PATH` to sync another existing directory instead.
 
 Setup prints a Dropbox authorization URL, asks for the code Dropbox shows once
 you approve, and stores the refresh token in Secret Service, never in the
-configuration or SQLite journal. The package installs `omabox` and `omaboxd` in
-`/usr/bin`, the systemd user unit `omabox.service`, the Omarchy widget under
-`/usr/share/omabox/omarchy/plugins/local.omabox`, and two pacman hooks with
-their script.
+configuration or SQLite journal.
 
 Headless hosts: where the login keyring stays locked, Secret Service can
 neither store nor give back the credential. Run setup with
@@ -101,28 +110,31 @@ re-created locally.
 
 ## Upgrade or remove
 
-To upgrade, build and install the new release's package as above. pacman
-restarts a running service on the new program and starts a failed one again;
-if it still fails, `omabox status` and `omabox logs` show why. The widget runs
-its new code after `omarchy restart shell`. An upgrade cannot roll back: to go
-back, install the previous package file makepkg built with `pacman -U`.
+To upgrade, update the checkout; where `habu-revision` changed, check Habu out
+at the new commit and build its `bin/hb` again. Then build and install as
+above and run `systemctl --user restart omabox.service`; if the service fails,
+`omabox status` and `omabox logs` show why. The widget runs its new code after
+`omarchy restart shell`. An upgrade cannot roll back: an earlier revision
+refuses a journal a later one has migrated.
 
-`pacman -R omabox` stops the service and removes the programs, the unit and the
-widget. It keeps configuration, credentials, journal state, recovery data,
-local files, and Dropbox content. The widget link stays, and Omarchy skips it
-while it points nowhere.
+To remove Omabox:
+
+```bash
+omarchy plugin disable local.omabox
+systemctl --user disable --now omabox.service
+rm ~/.local/bin/omabox ~/.local/bin/omaboxd \
+  ~/.config/systemd/user/omabox.service
+rm -r ~/.config/omarchy/plugins/local.omabox
+systemctl --user daemon-reload
+```
+
+This keeps configuration, credentials, journal state, recovery data, local
+files, and Dropbox content.
 
 ## Develop
 
-To build the daemon as `bin/omaboxd` and the CLI as `bin/omabox`, run this from
-the repository root, with `HABU` naming a Habu checkout; `bin/omaboxd
---self-check` then prints its version.
-
-```bash
-mkdir -p bin
-$HABU/bin/hb --load $HABU/tools/hb-build.f -- src/omaboxd.f -o bin/omaboxd
-$HABU/bin/hb --load $HABU/tools/hb-build.f -- src/omabox.f -o bin/omabox
-```
+Install's two `hb-build.f` commands build the daemon as `bin/omaboxd` and the
+CLI as `bin/omabox`; `bin/omaboxd --self-check` then prints its version.
 
 The Omarchy plugin's QML tests need Qt 6's `qmltestrunner`, from
 `qt6-declarative`. Find it through `qmake6 -query QT_INSTALL_BINS` rather than

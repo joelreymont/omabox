@@ -117,10 +117,11 @@ overflows or it refuses, and hourly.
   with the bytes Dropbox has accepted, and one `[ str n -- ]`, called at each
   accepted append with the session's id and the bytes it confirmed, which
   REPLAY checkpoints in the journal's upload session record.
-- **Install.** An Arch package (`packaging/arch`) replaces Rust's `omabox
-  install`, `upgrade` and `uninstall`. Apart from Rust, an upgrade cannot roll
-  back: the previous package file makepkg built is the way back. `omabox
-  setup` links the Omarchy widget the package installs, before the login.
+- **Install.** The README's build and copy into `~/.local/bin`, the user's
+  systemd units and Omarchy's plugins folder replaces Rust's `omabox install`,
+  `upgrade` and `uninstall`. Apart from Rust, an upgrade cannot roll back: an
+  earlier revision refuses a journal a later one has migrated. `omabox setup`
+  leaves the widget alone.
 
 ## Tests
 
@@ -149,5 +150,5 @@ overflows or it refuses, and hourly.
 6. `DAEMON` and `omaboxd`.
 7. Cutover of the daemon; the Rust CLI keeps working. Reinstalling the Rust
    `omaboxd` is the way back.
-8. CLI and service; an Arch package installs them in place of Rust's
-   installer.
+8. CLI and service; the README's build and copy installs them in place of
+   Rust's installer.

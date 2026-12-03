@@ -455,8 +455,6 @@ FS:PATHZ-CAP TASK:+USERS LINK-ROW u8
    u 0 < if FFI:ERRNO FS:CAUSE! OPTION:NONE exit then
    ROW u >str ar ARENA:COPY >ABS-PATH OPTION:SOME ;
 
-public
-
 \ readlink, laid in the arena; none leaves the cause in FS:ERRNO.
 : READLINK ( str ^ARENA:arena -- option<str> )
    {: s ar :}
@@ -464,8 +462,6 @@ public
    s FS:>PATHZ ROW FS:PATHZ-CAP SPAN:MAKE readlink {: u:n :}
    u 0 < if OPTION:NONE exit then
    ROW u >str ar ARENA:COPY OPTION:SOME ;
-
-private
 
 \ open for reading, as Rust's File::open: the descriptor, or E-READ.
 : OPENED ( abs-path -- n )

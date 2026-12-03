@@ -19,9 +19,8 @@ setup command that cannot succeed without configuration.
 Missing, stale, malformed, and CLI errors are explicit, and a service that
 stopped on a failure shows why. Logs and setup help remain one click away.
 
-The Omabox package installs the widget under
-`/usr/share/omabox/omarchy/plugins/local.omabox`, and `omabox setup` links
-`~/.config/omarchy/plugins/local.omabox` to it. Enable it with:
+Omabox's install copies the widget to
+`~/.config/omarchy/plugins/local.omabox`. Enable it with:
 
 ```bash
 omarchy plugin enable local.omabox --section right --after omarchy.tray

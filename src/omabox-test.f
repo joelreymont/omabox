@@ -7,10 +7,6 @@
 \   options compared with OPTIONS=
 \ - default_sync_root_is_a_private_home_dropbox_created_once, the home a
 \   directory under TMPDIR
-\ - the_widget_link_is_made_once_and_never_replaces_an_entry and
-\   the_widget_link_refuses_a_bad_home_or_plugins_folder, Omabox's own:
-\   HOME-WIDGET of a home under TMPDIR, each refusal's log in a file
-\   there
 \ - failed_initial_setup_leaves_no_config_and_same_command_can_retry,
 \   the sync root and XDG homes in a directory under TMPDIR
 \ - an_overlong_authorization_code_is_rejected_within_the_bound,
@@ -91,10 +87,8 @@
 \ - formal_holds_the_release_window_tables: RELEASING and CLOSING
 \   against formal/ReleaseWindow.tla through TEST-FORMAL:HOLDS, which
 \   runs TLC
-\ White-box: OMABOX is reopened for PARSE, HOME-ROOT, HOME-WIDGET,
-\ COMPLETE-SETUP, READ-CODE, RUN-SERVICE, STATUS-TEXT, SETTINGS-TEXT,
-\ RESTORE-GOAL, RELEASED, CHANGE-SETUP, SET-ROOT, UNEXPECTED, EXCHANGED,
-\ LINKED and BIND.
+\ White-box: OMABOX is reopened for the private words the cases drive
+\ and the private helpers that build their inputs.
 \ Run from the repository root: hb --load src/omabox-test.f </dev/null
 require src/lib/error.f
 require src/lib/arena.f
@@ -429,127 +423,6 @@ TYPED-VARIABLE SHOWN str
    d s" stderr.txt" ar INSIDE {: p :}
    NO-STR p ar NO-ROOT
    s" relative/home" SOME-STR p ar NO-ROOT
-   d FS:REMOVE-TREE ;
-
-\ The symlink at link reads as the target.
-: LINKS-TO ( str str ^ARENA:arena -- )
-   {: link t:str ar :}
-   link ar CONFIG:READLINK MATCH option
-      some OF t T$= ENDOF
-      none OF false TTRUE ENDOF
-   ;MATCH ;
-
-\ HOME-WIDGET of the home, refused with the code, captured in p.
-: WIDGET-REFUSED ( option<str> n str ^ARENA:arena -- )
-   {: home want:n p ar :}
-   [: home ar HOME-WIDGET ;] p ar STDERR:CAPTURING
-   {: code:n e:str :}
-   code want T=
-   e LINES 2 T= ;
-
-\ HOME-WIDGET of the home links link, then leaves it as it is.
-: LINKED-ONCE ( str str ^ARENA:arena -- )
-   {: home link ar :}
-   home OPTION:SOME ar HOME-WIDGET
-   link WIDGET ar LINKS-TO
-   home OPTION:SOME ar HOME-WIDGET
-   link WIDGET ar LINKS-TO ;
-
-\ A link at link to another target is refused and kept.
-: OTHER-LINK-KEPT ( str str str ^ARENA:arena -- )
-   {: home link p ar :}
-   link FS:REMOVE-FILE
-   s" /elsewhere" link FS:MAKE-SYMLINK
-   home OPTION:SOME E-WIDGET-TAKEN p ar WIDGET-REFUSED
-   link s" /elsewhere" ar LINKS-TO ;
-
-\ A folder at link with no manifest is refused and kept with what it holds.
-: FOLDER-KEPT ( str str str ^ARENA:arena -- )
-   {: home link p ar :}
-   link FS:REMOVE-FILE
-   link s" kept" ar INSIDE {: kept :}
-   kept FS:MAKE-DIRS
-   home OPTION:SOME E-WIDGET-TAKEN p ar WIDGET-REFUSED
-   link FS:SYMLINK? TFALSE
-   kept FS:DIR? TTRUE ;
-
-: OTHER-MANIFEST ( -- str ) s\" {\"id\": \"local.other\"}" ;
-
-: OWN-MANIFEST ( -- str )
-   s\" {\"id\": \"local.omabox\", \"name\": \"Omabox\"}" ;
-
-\ The folder at link, given a manifest naming another id, is refused and
-\ kept with its manifest.
-: OTHER-ID-KEPT ( str str str ^ARENA:arena -- )
-   {: home link p ar :}
-   link s" manifest.json" ar INSIDE {: m :}
-   m OTHER-MANIFEST FS:WRITE-ALL
-   home OPTION:SOME E-WIDGET-TAKEN p ar WIDGET-REFUSED
-   link FS:SYMLINK? TFALSE
-   m FILE-TEXT OTHER-MANIFEST T$= ;
-
-\ The folder at link, given a manifest naming local.omabox, is the widget
-\ Rust's setup installed: accepted and kept as it is, with no link made.
-: OWN-FOLDER-KEPT ( str str ^ARENA:arena -- )
-   {: home link ar :}
-   link s" manifest.json" ar INSIDE {: m :}
-   link s" Widget.qml" ar INSIDE {: q :}
-   m OWN-MANIFEST FS:WRITE-ALL
-   q s" Item {}" FS:WRITE-ALL
-   home OPTION:SOME ar HOME-WIDGET
-   link FS:SYMLINK? TFALSE
-   link FS:DIR? TTRUE
-   m FILE-TEXT OWN-MANIFEST T$=
-   q FILE-TEXT s" Item {}" T$=
-   link s" kept" ar INSIDE FS:DIR? TTRUE ;
-
-: THE-WIDGET-LINK-IS-MADE-ONCE-AND-NEVER-REPLACES-AN-ENTRY
-   ( ^ARENA:arena -- )
-   {: ar :}
-   s" the_widget_link_is_made_once_and_never_replaces_an_entry" T-LABEL
-   ar TEMPORARY {: d :}
-   d s" home" ar INSIDE {: home :}
-   home FS:MAKE-DIR
-   home s" .config/omarchy/plugins/local.omabox" ar INSIDE {: link :}
-   d s" stderr.txt" ar INSIDE {: p :}
-   home link ar LINKED-ONCE
-   home link p ar OTHER-LINK-KEPT
-   home link p ar FOLDER-KEPT
-   home link p ar OTHER-ID-KEPT
-   home link ar OWN-FOLDER-KEPT
-   d FS:REMOVE-TREE ;
-
-\ A file at home/.config is refused and kept.
-: CONFIG-FILE-KEPT ( str str ^ARENA:arena -- )
-   {: home p ar :}
-   home s" .config" ar INSIDE {: f :}
-   f s" not a directory" FS:WRITE-ALL
-   home OPTION:SOME E-LINK-WIDGET p ar WIDGET-REFUSED
-   f FS:FILE? TTRUE
-   f FS:REMOVE-FILE ;
-
-\ A plugins folder of mode 0500 is refused and left with no link.
-: READ-ONLY-PLUGINS ( str str ^ARENA:arena -- )
-   {: home p ar :}
-   home s" .config/omarchy/plugins" ar INSIDE {: dir :}
-   dir FS:MAKE-DIRS
-   dir $140 FS:CHMOD-MODE
-   home OPTION:SOME E-LINK-WIDGET p ar WIDGET-REFUSED
-   dir FS:MODE-PRIVATE-DIR FS:CHMOD-MODE
-   dir s" local.omabox" ar INSIDE FS:SYMLINK? TFALSE ;
-
-: THE-WIDGET-LINK-REFUSES-A-BAD-HOME-OR-PLUGINS-FOLDER
-   ( ^ARENA:arena -- )
-   {: ar :}
-   s" the_widget_link_refuses_a_bad_home_or_plugins_folder" T-LABEL
-   ar TEMPORARY {: d :}
-   d s" stderr.txt" ar INSIDE {: p :}
-   NO-STR E-NO-HOME p ar WIDGET-REFUSED
-   s" relative/home" SOME-STR E-NO-HOME p ar WIDGET-REFUSED
-   d s" home" ar INSIDE {: home :}
-   home FS:MAKE-DIR
-   home p ar CONFIG-FILE-KEPT
-   home p ar READ-ONLY-PLUGINS
    d FS:REMOVE-TREE ;
 
 \ setup --sync-root root --app-key public-app-key.
@@ -2243,8 +2116,6 @@ variable REC-WRITES
    ar PARSER-REJECTS-INCOMPLETE-OR-SECRET-BEARING-FORMS
    ar PARSER-NAMES-THE-SETUP-OPTION-FAULT
    ar DEFAULT-SYNC-ROOT-IS-A-PRIVATE-HOME-DROPBOX-CREATED-ONCE
-   ar THE-WIDGET-LINK-IS-MADE-ONCE-AND-NEVER-REPLACES-AN-ENTRY
-   ar THE-WIDGET-LINK-REFUSES-A-BAD-HOME-OR-PLUGINS-FOLDER
    ar FAILED-INITIAL-SETUP-LEAVES-NO-CONFIG-AND-SAME-COMMAND-CAN-RETRY
    ar AN-OVERLONG-AUTHORIZATION-CODE-IS-REJECTED-WITHIN-THE-BOUND
    ar AN-AUTHORIZATION-CODE-AT-THE-LIMIT-IS-ACCEPTED
