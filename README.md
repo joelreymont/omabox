@@ -136,6 +136,10 @@ files, and Dropbox content.
 Install's two `hb-build.f` commands build the daemon as `bin/omaboxd` and the
 CLI as `bin/omabox`; `bin/omaboxd --self-check` then prints its version.
 
+Run a package's tests from the repository root with
+`$HABU/bin/hb --load src/<package>-test.f </dev/null`. Their formal cases run
+`tlc`, the TLA+ tools' model checker, which must be on `PATH`.
+
 The Omarchy plugin's QML tests need Qt 6's `qmltestrunner`, from
 `qt6-declarative`. Find it through `qmake6 -query QT_INSTALL_BINS` rather than
 `PATH`, because Qt 5 ships a `qmltestrunner` of its own that `PATH` may well
