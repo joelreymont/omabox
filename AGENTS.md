@@ -34,7 +34,8 @@ rewrite.
   touches.
 - `habu-revision` names the published Habu master commit on which every
   package's tests and both builds last passed. Move it to a later commit only
-  once they all pass there.
+  once they all pass there and Habu's published seed builds that commit's
+  `bin/hb`.
 - Run the relevant TLC model after changing durable replay or concurrency.
 - Keep real Dropbox tests opt-in and separate from unit tests.
 - Classify and test every external/filesystem failure. Repeated bad input must

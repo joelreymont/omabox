@@ -19,8 +19,9 @@ Omabox runs on Linux and installs for one user, without root, from a build of
 this repository. It needs mbedTLS 4, SQLite and libsecret's `secret-tool` (on
 Arch, `pacman -S --needed mbedtls sqlite libsecret`) and a checkout of
 [Habu](https://github.com/joelreymont/habu) at the commit `habu-revision`
-names, with its `bin/hb` built as Habu's `docs/bootstrap.md` says. From this
-repository's root, with `HABU` naming that checkout:
+names, with its `bin/hb` built from Habu's published seed as the "Recovery"
+section of Habu's `docs/bootstrap.md` says. From this repository's root, with
+`HABU` naming that checkout:
 
 ```bash
 mkdir -p bin ~/.local/bin ~/.config/systemd/user \
