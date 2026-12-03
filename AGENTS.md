@@ -2,7 +2,7 @@
 
 Native, ARM64-first Dropbox sync for Omarchy in Habu, against Dropbox's
 documented API and OAuth flow. `docs/habu-rewrite.md` is the plan for the
-rewrite. `JOURNAL.md` is the owner's local file: never commit it.
+rewrite.
 
 ## Scope
 
@@ -38,6 +38,12 @@ rewrite. `JOURNAL.md` is the owner's local file: never commit it.
   neither crash-loop nor stop unrelated work.
 - Never weaken a safety invariant to make a test pass.
 - Never commit credentials, tokens, test accounts, or other secrets.
+- Keep everything about the owner out of the repository, so anyone can clone
+  it and deploy Omabox from the README: no machine, host or account names, no
+  person's or agent's name and no personal path, in code, docs, tests or
+  dots; a dot's claim names a role, such as lead or worker. Only `LICENSE`'s
+  copyright line and the public repository URLs of Omabox and Habu carry the
+  owner's name. `JOURNAL.md` is the owner's local notes: never commit it.
 - Hold growable bytes in Habu's `VEC:vector<u8>`, never in BUF, and read JSON
   with Habu's JSON values (`JSON:value`), never the cursor reader
   (`JSON:READ-*`). Code that still uses either moves once Habu lands the
