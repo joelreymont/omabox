@@ -372,8 +372,6 @@ oversize (E-TRANSPORT). A client dials a host's addresses one at a time, in
 getaddrinfo's order, as the Rust version's ureq did: on a network that
 routes IPv6 but drops it, each dial waits out the IPv6 address's share of
 the deadline before it tries IPv4.
-Uploads read their stage through AIO, so a program runs `DROPBOX` inside
-`DROPBOX:WITH-LOOP`, which starts AIO's loop first and stops it last.
 
 No proxy is used: `https_proxy` and `no_proxy` are ignored, where the Rust
 version's ureq honoured them (settled 2026-11-19). Every request sends

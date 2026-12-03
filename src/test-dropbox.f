@@ -49,6 +49,7 @@ require src/lib/json/value.f
 require src/lib/net/http-response.f
 require src/lib/net/http-request.f
 require src/lib/net/http-router.f
+require src/lib/net/http-arena.f
 require src/dropbox.f
 
 package TEST-DROPBOX

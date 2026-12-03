@@ -67,7 +67,7 @@
 \   linked_refuses_an_unavailable_account,
 \   linked_refuses_a_root_not_a_folder and
 \   linked_refuses_an_account_of_another_root_tag, Omabox's own:
-\   against test-dropbox.f's fake under DROPBOX:WITH-LOOP, each log
+\   against test-dropbox.f's fake, each log
 \   captured in a file under TMPDIR
 \ - settings_show_a_root_of_any_length, Omabox's own: Rust's fixture
 \   with config.toml naming a root of over 1024 bytes that is made nowhere
@@ -1921,13 +1921,13 @@ variable REC-WRITES
    {: ar :}
    s" fake-key" s" live-token" TEST-DROPBOX:ACCEPT!
    s" " TEST-DROPBOX:ROOT!
-   [: TEST-DROPBOX:START
-      [: ar EXCHANGED-PASSES-A-TOKEN-DROPBOX-ISSUES
-         ar EXCHANGED-REFUSES-A-TOKEN-DROPBOX-DOES-NOT-ISSUE
-         ar LINKED-REFUSES-AN-UNAVAILABLE-ACCOUNT
-         ar LINKED-REFUSES-A-ROOT-NOT-A-FOLDER
-         ar LINKED-REFUSES-AN-ACCOUNT-OF-ANOTHER-ROOT-TAG ;]
-      [: TEST-DROPBOX:STOP ;] finally ;] DROPBOX:WITH-LOOP ;
+   TEST-DROPBOX:START
+   [: ar EXCHANGED-PASSES-A-TOKEN-DROPBOX-ISSUES
+      ar EXCHANGED-REFUSES-A-TOKEN-DROPBOX-DOES-NOT-ISSUE
+      ar LINKED-REFUSES-AN-UNAVAILABLE-ACCOUNT
+      ar LINKED-REFUSES-A-ROOT-NOT-A-FOLDER
+      ar LINKED-REFUSES-AN-ACCOUNT-OF-ANOTHER-ROOT-TAG ;]
+   [: TEST-DROPBOX:STOP ;] finally ;
 
 \ BIND's three arms, its credential file, setup's refusal of a taken
 \ one, then the login's steps against the fake.

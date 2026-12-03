@@ -33,8 +33,7 @@
 \ STORAGE CLASS. CALLER-OWNED: OPEN lays the client and its copies of the
 \ config in the caller's arena; the client owns its connections and buffers
 \ until CLOSE. Every span or entry it answers is borrowed until its next
-\ call. One task uses a client at a time. A program runs its DROPBOX calls
-\ inside WITH-LOOP, which runs AIO's loop that uploads' AIO:READ needs.
+\ call. One task uses a client at a time.
 
 require src/lib/error.f
 require src/lib/string.f
@@ -47,7 +46,7 @@ require src/lib/fmt.f
 require src/lib/log.f
 require src/lib/net/httpc.f
 require src/lib/memory.f
-require src/lib/aio.f
+require src/lib/os-file.f
 require src/lib/fsm.f
 require src/lib/adt/option.f
 require src/lib/unicode.f
@@ -290,18 +289,6 @@ ENUM verdict
    s"  cause=" LOG:TEXT+ c CLIENT-CONN @ HTTPC:CAUSE LOG:INT+
    LOG:;LINE
    E-TRANSPORT throw ;
-
-
-\ ---- the loop
-
-public
-
-\ The step under AIO's loop, which uploads' AIO:READ needs.
-: WITH-LOOP ( [ -- ] -- )
-   {: step :}
-   AIO:START step [: AIO:STOP ;] finally ;
-
-private
 
 
 \ ---- opening
@@ -2728,7 +2715,7 @@ private
 
 \ One UPLOAD, the machine's context: up and client the call's; last the
 \ reply of the last call; answer what UPLOAD answers; buf the chunk buffer
-\ of cap bytes, held unless a read owns it; accepted the bytes Dropbox
+\ of cap bytes; accepted the bytes Dropbox
 \ took, shown the count last reported; chunk the bytes read there; id the
 \ session's id of id-u bytes; resent and restarted the one resend of a
 \ chunk and the one restart an UPLOAD allows.
@@ -2739,8 +2726,6 @@ STRUCTURE run OPAQUE DERIVE addr
    FIELD answer reply
    FIELD buf ^u8
    FIELD cap NUM:alloc-byte-len
-   FIELD held bool
-   FIELD xfer AIO:xfer
    FIELD accepted n
    FIELD shown n
    FIELD chunk n
@@ -2778,38 +2763,24 @@ HEAP RUNS run
    E-STAGE throw ;
 
 
-: SUBMIT ( ^run -- ^run )
-   {: r :}
-   r RUN-UP @ DROPBOX-UPLOAD:FD @ r RUN-BUF @ r RUN-CAP @
-   r RUN-CHUNK @ r RUN-ACCEPTED @ AIO:READ r RUN-XFER !
-   r ;
-
-
-\ A read owns the buffer from its submission until AWAIT-XFER gives it
-\ back; E-AIO-ENTER leaves it the kernel's, which the loop releases.
-: SUBMITTED ( ^run -- )
-   {: r :}
-   false r RUN-HELD !
-   r [: SUBMIT ;] catch {: code:n :} drop
-   code 0= if exit then
-   code E-AIO-ENTER <> if true r RUN-HELD ! then
-   code throw ;
+\ One pread of the chunk's rest, past the done bytes already read; answers
+\ done grown by the bytes read, and false at the stage's end.
+: READ-STEP ( ^run n -- n bool )
+   {: r done:n :}
+   r RUN-UP @ DROPBOX-UPLOAD:FD @ FD>N
+   r RUN-BUF @ done +  r RUN-CHUNK @ done -  r RUN-ACCEPTED @ done +
+   OS-FILE:PREAD {: got:n :}
+   got 0 < if r OS-FILE:ERRNO READ-REFUSED then
+   done got +  got 0 > ;
 
 
 \ Reads chunk bytes of the stage from accepted into the buffer; chunk becomes
 \ the bytes read, fewer at the stage's end.
 : CHUNK-READ ( ^run -- )
    {: r :}
-   r RUN-CHUNK @ 0= if exit then
-   r SUBMITTED
-   r RUN-XFER @ AIO:AWAIT-XFER {: o:AIO:outcome :}
-   r RUN-CAP ! r RUN-BUF ! true r RUN-HELD !
-   o MATCH AIO:outcome
-      ready OF r RUN-CHUNK ! ENDOF
-      timed-out OF r s" the stage's read timed out" STAGE-FAILED ENDOF
-      cancelled OF r s" the stage's read was cancelled" STAGE-FAILED ENDOF
-      rejected OF r swap READ-REFUSED ENDOF
-   ;MATCH ;
+   0 begin dup r RUN-CHUNK @ < while
+      r swap READ-STEP 0= if r RUN-CHUNK ! exit then
+   repeat drop ;
 
 
 : SHORT ( ^run -- )
@@ -3197,13 +3168,7 @@ FSM:DEFINE SESSION ( ^run ) upload-step send-event
    0 RETRY r RUN-LAST ! 0 RETRY r RUN-ANSWER !
    up DROPBOX-UPLOAD:SIZE @ CHUNK-SIZE min 1 max
    MEM:BYTES-ALLOC-LEN MEM:ALLOC-BYTES
-   r RUN-CAP ! r RUN-BUF ! true r RUN-HELD ! ;
-
-
-: RELEASED ( ^run -- )
-   {: r :}
-   r RUN-HELD @ if r RUN-BUF @ r RUN-CAP @ MEM:RELEASE-BYTES then
-   r RUNS-RELEASE ;
+   r RUN-CAP ! r RUN-BUF ! ;
 
 
 \ The recorded session's id; one empty or over ID-CAP names no session.
@@ -3261,6 +3226,13 @@ FSM:DEFINE SESSION ( ^run ) upload-step send-event
    until
    drop r RUN-ANSWER @ ;
 
+\ DRIVE with the run's chunk buffer, which goes back however DRIVE ends.
+: CHUNKED ( ^run ^upload ^client [ n -- ] [ str n -- ] -- reply )
+   {: r up c progress checkpoint :}
+   r up c RUN-INIT
+   [: r progress checkpoint DRIVE ;]
+   [: r RUN-BUF @ r RUN-CAP @ MEM:RELEASE-BYTES ;] finally ;
+
 public
 
 \ files/upload of the stage, or an upload session for one over 32 MiB,
@@ -3274,7 +3246,6 @@ public
 : UPLOAD ( ^upload ^client [ n -- ] [ str n -- ] -- reply )
    {: up c progress checkpoint :}
    RUNS-NEW {: r :}
-   [: r up c RUN-INIT r progress checkpoint DRIVE ;] [: r RELEASED ;]
-   finally ;
+   [: r up c progress checkpoint CHUNKED ;] [: r RUNS-RELEASE ;] finally ;
 
 ;package

@@ -67,7 +67,6 @@ require src/daemon.f
 require src/status.f
 require src/config.f
 require src/lib/secret/dir.f
-require src/lib/aio.f
 require src/lib/secret.f
 require src/lib/vector.f
 require src/lib/task.f
@@ -776,8 +775,7 @@ TASK:SEMAPHORE HELD-POLL
    root FS:REMOVE-TREE
    d FS:REMOVE-TREE ;
 
-\ The cases that need no Dropbox, then those against the fake under
-\ AIO's loop.
+\ The cases that need no Dropbox, then those against the fake.
 : RUN-SERVED ( ^ARENA:arena -- )
    {: ar :}
    s" fake-key" s" live-token" TEST-DROPBOX:ACCEPT!
@@ -801,10 +799,8 @@ TASK:SEMAPHORE HELD-POLL
    ar RECOVERY-CONTROL-PUBLISHES-STOPPED-BEFORE-A-FATAL-EXIT
    ROOT-INSPECTION-FAILURE-IS-UNAVAILABLE-ONLY-FOR-A-STAND-IN
    ar STAND-IN-WITHOUT-BIRTH-TIME-LEAVES-THE-ROOT-UNAVAILABLE
-   AIO:START
-   [: TEST-DROPBOX:START
-      [: ar RUN-SERVED ;] [: TEST-DROPBOX:STOP ;] finally ;]
-   [: AIO:STOP ;] finally
+   TEST-DROPBOX:START
+   [: ar RUN-SERVED ;] [: TEST-DROPBOX:STOP ;] finally
    cd FS:REMOVE-TREE ;
 
 
@@ -925,13 +921,11 @@ private
    ar ACCOUNT-VALIDATION-IS-CACHED-PER-CLIENT-BUT-EVERY-JOURNAL-IS-CHECKED
    ar FAILED-ACCOUNT-VALIDATION-IS-RETRIED-BY-THE-SAME-CLIENT ;
 
-\ The account cases against one fake Dropbox, under AIO's loop.
+\ The account cases against one fake Dropbox.
 : ACCOUNT-CASES ( ^ARENA:arena -- )
    {: ar :}
-   AIO:START
-   [: TEST-DROPBOX:START
-      [: ar ACCOUNT-SERVED ;] [: TEST-DROPBOX:STOP ;] finally ;]
-   [: AIO:STOP ;] finally ;
+   TEST-DROPBOX:START
+   [: ar ACCOUNT-SERVED ;] [: TEST-DROPBOX:STOP ;] finally ;
 
 
 \ ---- the run's table against its model ----

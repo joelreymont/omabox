@@ -138,7 +138,6 @@ require src/lib/vector.f
 require src/lib/adt/option.f
 require src/lib/fs-list.f
 require src/lib/xattr.f
-require src/lib/aio.f
 require src/lib/ffi-abi.f
 require src/lib/sqlite.f
 require src/dropbox.f
@@ -449,7 +448,7 @@ create TIMES 32 allot
    AT-FDCWD z TIMES 0 UTIMENSAT-CALL 0 T= ;
 
 \ Root reads a mode-000 file, so its cases skip.
-: ROOT-USER? ( -- bool ) FS:EUID 0 = ;
+: ROOT-USER? ( -- bool ) LOCAL:EUID 0 = ;
 
 
 \ ---- cases ---------------------------------------------------------
@@ -3760,10 +3759,10 @@ variable SIDES
 : READ-ONLY-CLAUSE$ ( str -- str )
    {: r:str :}
    SB-RESET s" ; directory `" SB-APPEND r SB-APPEND
-   s" ` mode 0500 owner uid " SB-APPEND FS:EUID FMT:SB-INT SB$ ;
+   s" ` mode 0500 owner uid " SB-APPEND LOCAL:EUID FMT:SB-INT SB$ ;
 
 : RUNS-AS$ ( -- str )
-   SB-RESET s" ; Omabox runs as uid " SB-APPEND FS:EUID FMT:SB-INT SB$ ;
+   SB-RESET s" ; Omabox runs as uid " SB-APPEND LOCAL:EUID FMT:SB-INT SB$ ;
 
 : REPLAY-DOES-NOT-BLOCK-A-CONFLICT-WHOSE-COPY-PARENT-IS-READ-ONLY
    ( ^ARENA:arena -- )
@@ -3908,14 +3907,11 @@ variable SIDES
    [: TEST-CLIENT:MAIN @ DROPBOX:CLOSE RUNTIME @ GONE ;] finally ;
 
 
-\ The mutation, bridge and remote replay cases against one fake Dropbox,
-\ under AIO's loop.
+\ The mutation, bridge and remote replay cases against one fake Dropbox.
 : DROPBOX-CASES ( ^ARENA:arena -- )
    {: ar :}
-   AIO:START
-   [: TEST-DROPBOX:START
-      [: ar SERVED ar BRIDGE-SERVED ;] [: TEST-DROPBOX:STOP ;] finally ;]
-   [: AIO:STOP ;] finally ;
+   TEST-DROPBOX:START
+   [: ar SERVED ar BRIDGE-SERVED ;] [: TEST-DROPBOX:STOP ;] finally ;
 
 \ ---- the tables against their models
 

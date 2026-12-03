@@ -248,12 +248,21 @@ $80 constant ASCII-LIMIT
    dup UTF8:VALID? if UNICODE:LOWERED-BYTES exit then
    STR:len ;
 
-: LOWER-INTO ( str ^u8 n -- n )
-   {: s dst:^ cap:n :}
+\ Appends the lowercase of s: Unicode's for valid UTF-8, else each ASCII
+\ byte's.
+: LOWER+ ( str ^VEC:vector<u8> -- )
+   {: s v:^ :}
+   s UTF8:VALID? if s v UNICODE:LOWER exit then
    s str> {: p:^ u:n :}
-   s UTF8:VALID? if s dst cap UNICODE:LOWER exit then
-   u 0 ?do p i + c@ STR:ASCII-LOWER dst i + c! loop
-   u ;
+   v u VEC:EXTEND SPAN:$ STR:data {: dst:^ :}
+   u 0 ?do p i + c@ STR:ASCII-LOWER dst i + c! loop ;
+
+\ An empty vector in the arena whose one block holds size bytes, so
+\ appends up to size neither allocate nor move it.
+: SIZED ( n ^ARENA:arena -- ^VEC:vector<u8> )
+   {: size:n ar :}
+   ar ARENA:ALLOCATOR size [type] u8 VEC:NEW {: v:^ :}
+   v 0 VEC:RESIZE v ;
 
 \ The bytes a component adds after `len`.
 : ADD-SIZE ( n bool str -- n )
@@ -261,12 +270,11 @@ $80 constant ASCII-LIMIT
    len len root SEP? if 1+ then
    p LOWERED-BYTES + ;
 
-\ Writes a component after `len` of `size` bytes at `dst`.
-: ADD-BYTES ( n bool str ^u8 n -- n )
-   {: len:n root:bool p dst:^ size:n :}
-   len root SEP? if SLASH dst len + c! len 1+ else len then
-   {: at:n :}
-   p dst at + size at - LOWER-INTO at + ;
+\ Appends a component after `len` bytes.
+: ADD-BYTES ( n bool str ^VEC:vector<u8> -- n )
+   {: len:n root:bool p v:^ :}
+   len root SEP? if SLASH v VEC:PUSH c! then
+   p v LOWER+ v VEC:COUNT ;
 
 \ The component from `at` that PART? accepts and the index after it;
 \ false past the last.
@@ -457,11 +465,10 @@ public
 : FOLD ( path ^ARENA:arena -- key )
    {: path:path ar:^ARENA:arena :}
    path PATH>STR {: s :}
-   s [: ADD-SIZE ;] PARTS {: size:n :}
-   ar size ARENA:ALLOC drop {: dst:^ :}
-   s STR:data dst s LEAD BYTE-COPY
-   s [: dst size ADD-BYTES ;] PARTS drop
-   dst size >str >KEY ;
+   s [: ADD-SIZE ;] PARTS ar SIZED {: v:^ :}
+   s STR:data s LEAD >str v VEC:APPEND
+   s [: v ADD-BYTES ;] PARTS drop
+   v VEC:BYTES >KEY ;
 
 \ Below zero, zero or above zero as the first key's bytes sort before,
 \ equal or after the second's.
@@ -578,10 +585,9 @@ private
 \ For ARENA:WITH: the name's lowercase is a documented name.
 : LOWER-DOCUMENTED? ( str ^ARENA:arena -- bool )
    {: s:str ar :}
-   s LOWERED-BYTES {: size:n :}
-   ar size ARENA:ALLOC drop {: dst:^ :}
-   s dst size LOWER-INTO {: u:n :}
-   dst u >str DOCUMENTED? ;
+   s LOWERED-BYTES ar SIZED {: v:^ :}
+   s v LOWER+
+   v VEC:BYTES DOCUMENTED? ;
 
 public
 

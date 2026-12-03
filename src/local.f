@@ -68,6 +68,7 @@ require src/lib/inotify.f
 require src/lib/time.f
 require src/lib/allocator.f
 require src/lib/fd.f
+require src/lib/ffi-abi.f
 require src/lib/xattr.f
 require src/lib/vector.f
 require src/lib/sort.f
@@ -107,7 +108,27 @@ public
 \ The side whose bytes a conflict copy holds.
 ENUM conflict-side local remote ;ENUM
 
+\ The effective uid, the one the kernel's file permission checks use.
+PROCESS-SYMBOLS
+FUNCTION: EUID geteuid ( -- u32 ) ;FUNCTION
+
 private
+
+PROCESS-SYMBOLS
+FUNCTION: FPATHCONF fpathconf ( n n -- n ) ;FUNCTION
+
+\ fpathconf's _PC_NAME_MAX on Linux (glibc bits/confname.h).
+3 constant PC-NAME-MAX
+
+\ The longest name in bytes fd's file system takes, fd left open; a
+\ failure, no limit or a zero one is E-FS-STAT, FS:ERRNO its errno or 0.
+: FD-NAME-MAX ( fd -- n )
+   {: dir:fd :}
+   FFI:ERRNO-CLEAR
+   dir FD>N PC-NAME-MAX FPATHCONF {: limit:n :}
+   limit 0 > if limit exit then
+   limit 0 < if FFI:ERRNO else 0 then FS:CAUSE!
+   E-FS-STAT throw ;
 
 $10000 constant IO-SIZE
 
@@ -325,7 +346,7 @@ FS:PATHZ-CAP BUFFER: DENIED-PATH
    ;MATCH ;
 
 : RUNS-AS+ ( -- )
-   s" ; Omabox runs as uid " LOG:TEXT+ FS:EUID LOG:INT+ ;
+   s" ; Omabox runs as uid " LOG:TEXT+ EUID LOG:INT+ ;
 
 \ IO-FAILURE for any errno but a denial LOCAL logs.
 : UNLESS-DENIED ( str str n -- )
@@ -802,15 +823,16 @@ public
 
 private
 
-\ Opens p's last component for reading below the root.
+\ Opens p's last component for reading below the root; none with
+\ FS:ERRNO ELOOP for a symlink, 0 for another object not a regular file.
 : OPEN-BELOW ( fd str -- option<fd> )
    {: root:fd p:str :}
    p SPLIT-LAST {: parent:n from:n to:n :}
    p from to PART {: name:str :}
-   parent 0= if root name FS:TRY-OPEN-READ-AT exit then
+   parent 0= if root name FS:TRY-OPEN-FILE-AT exit then
    root p 0 parent PART WALK drop MATCH option
       none OF OPTION:NONE ENDOF
-      some OF {: dir:fd :} dir name FS:TRY-OPEN-READ-AT dir DISCARD
+      some OF {: dir:fd :} dir name FS:TRY-OPEN-FILE-AT dir DISCARD
       ENDOF
    ;MATCH ;
 
@@ -834,7 +856,10 @@ private
    {: root:fd p:str o:str io:n unsupported:n :}
    p SAFE-COMPONENTS drop
    root p OPEN-BELOW MATCH option
-      none OF o p io IO-FAILS ENDOF
+      none OF
+         FS:ERRNO 0= if p unsupported UNSUPPORTED-FAILS then
+         o p io IO-FAILS
+      ENDOF
       some OF {: f:fd :} f f p o io unsupported REGULAR-STAT ENDOF
    ;MATCH ;
 
@@ -883,9 +908,11 @@ ENUM name-entry
 
 : OPEN-READ ( fd str str str -- name-entry )
    {: dir:fd name:str p:str o:str :}
-   dir name FS:TRY-OPEN-READ-AT MATCH option
-      none OF FS:ERRNO FS:EACCES = if NAME-ENTRY-UNREADABLE
-         else p o MISSING-OR-FAILS NAME-ENTRY-ABSENT then
+   dir name FS:TRY-OPEN-FILE-AT MATCH option
+      none OF FS:ERRNO {: e:n :}
+         e 0= if NAME-ENTRY-UNSUPPORTED else
+         e FS:EACCES = if NAME-ENTRY-UNREADABLE
+         else p o MISSING-OR-FAILS NAME-ENTRY-ABSENT then then
       ENDOF
       some OF p o OPENED-ENTRY ENDOF
    ;MATCH ;
@@ -1004,9 +1031,16 @@ STRUCTURE parent-dir
 
 : DROP-DIR ( option<fd> -- ) drop ;
 
+\ A close-on-exec copy of fd at the lowest free number; a failure throws
+\ E-FS-IO with its errno as FS:ERRNO.
+: DUPLICATE ( fd -- fd ) {: f:fd :}
+   f FD>N FD:F-DUPFD-CLOEXEC 0 fcntl {: n:n :}
+   n 0 < if n negate FS:CAUSE! E-FS-IO throw then
+   n >FD ;
+
 : DUPLICATE-ROOT ( fd str -- fd )
    {: root:fd p:str :}
-   -1 >FD [: drop root FD:DUPLICATE ;]
+   -1 >FD [: drop root DUPLICATE ;]
    [: s" duplicate sync root descriptor" p IO-FAILURE ;] FS-FAILS ;
 
 \ Makes the directory p names in dir and syncs dir's entry; one that
@@ -2776,14 +2810,14 @@ private
 
 \ ---- upload stage collection
 
-\ Opens the name in dir with open; none when nothing, or a symlink, is
-\ there.
+\ Opens the name in dir with open; none when nothing, a symlink, or for
+\ a regular file's open (FS:ERRNO 0) an object not one, is there.
 : OPEN-UPLOAD-STAGE-CANDIDATE
    ( fd str [ fd str -- option<fd> ] str str -- option<fd> )
    {: dir:fd name:str open p:str o:str :}
    dir name open execute MATCH option
       none OF FS:ERRNO {: e:n :}
-         e FS:ENOENT <> e FS:ELOOP <> and if o p IO-FAILURE then
+         e 0<> e FS:ENOENT <> and e FS:ELOOP <> and if o p IO-FAILURE then
          OPTION:NONE
       ENDOF
       some OF OPTION:SOME ENDOF
@@ -2850,7 +2884,7 @@ private
       some OF ENDOF
    ;MATCH {: before:MODEL:stat :}
    before REGULAR? 0= if false exit then
-   dir name [: FS:TRY-OPEN-READ-AT ;] p
+   dir name [: FS:TRY-OPEN-FILE-AT ;] p
    s" open upload stage for collection"
    OPEN-UPLOAD-STAGE-CANDIDATE MATCH option
       none OF false ENDOF
@@ -5450,7 +5484,7 @@ private
 
 : NAME-MAX ( fd str -- n )
    {: dir:fd p:str :}
-   0 [: drop dir FS:FD-NAME-MAX ;]
+   0 [: drop dir FD-NAME-MAX ;]
    [: s" inspect parent filename limit" p IO-FAILURE ;] FS-FAILS ;
 
 \ NAME-MAX of the open parent, which closes after it.

@@ -26,7 +26,7 @@
 \ CALLER-OWNED: the strings LOAD answers, the record it read, and
 \ START's login, lie in the arena the caller passes; a lookup's output,
 \ and WRITE-FILE's record, in their own arenas.
-HB-TARGET-LINUX? HB-TARGET-LINUX-X86-64? or ?TARGET
+HB-TARGET-LINUX? ?TARGET
 require src/lib/error.f
 require src/lib/string.f
 require src/lib/span.f

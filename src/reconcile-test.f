@@ -368,7 +368,6 @@ require src/lib/inotify.f
 require src/lib/fs-list.f
 require src/lib/span.f
 require src/lib/xattr.f
-require src/lib/aio.f
 require src/lib/time.f
 require src/lib/task.f
 require src/lib/json/pointer.f
@@ -4595,7 +4594,7 @@ TYPED-VARIABLE RACED-INSTALL str
    ( ^ARENA:arena -- )
    {: ar :}
    s" a_failed_retirement_keeps_its_plan_while_the_pass_goes_on" T-LABEL
-   FS:EUID 0= if exit then
+   LOCAL:EUID 0= if exit then
    TEST-DROPBOX:RESET
    ar STEP-RUN {: d:str x :}
    d x PASS-READY {: rec:str :}
@@ -5439,7 +5438,7 @@ ENUM copy-occupant different-file unreadable-file ;ENUM
    s" replay_blocks_a_conflict_whose_local_copy_name_is_unreadable"
    T-LABEL
    \ Root opens a file whatever its mode.
-   FS:EUID 0 = if exit then
+   LOCAL:EUID 0 = if exit then
    construct copy-occupant unreadable-file ar
    REPLAY-BLOCKS-AN-OCCUPIED-COPY-NAME ;
 
@@ -5747,7 +5746,7 @@ ENUM copy-occupant different-file unreadable-file ;ENUM
    s" a new conflict whose copy name is taken waits for its retry time"
    T-LABEL
    \ Root reads a mode-000 file.
-   FS:EUID 0 = if exit then
+   LOCAL:EUID 0 = if exit then
    TEST-DROPBOX:RESET
    ar STEP-RUN {: d:str x :}
    d x PASS-READY {: rec:str :}
@@ -5776,7 +5775,7 @@ ENUM copy-occupant different-file unreadable-file ;ENUM
 : A-PATH-NO-LONGER-CONFLICTING-LOSES-ITS-BLOCK ( ^ARENA:arena -- )
    {: ar :}
    s" a path no longer conflicting loses its conflict block" T-LABEL
-   FS:EUID 0 = if exit then
+   LOCAL:EUID 0 = if exit then
    TEST-DROPBOX:RESET
    ar STEP-RUN {: d:str x :}
    d x PASS-READY {: rec:str :}
@@ -5798,7 +5797,7 @@ ENUM copy-occupant different-file unreadable-file ;ENUM
 : A-PATH-HELD-OTHERWISE-LOSES-ITS-BLOCK ( ^ARENA:arena -- )
    {: ar :}
    s" a path held for another reason loses its conflict block" T-LABEL
-   FS:EUID 0 = if exit then
+   LOCAL:EUID 0 = if exit then
    TEST-DROPBOX:RESET
    ar STEP-RUN {: d:str x :}
    d x PASS-READY {: rec:str :}
@@ -8297,13 +8296,11 @@ TYPED-VARIABLE STAND-IN-UPLOAD str
    finally ;
 
 
-\ The refresh cases against one fake Dropbox, under AIO's loop.
+\ The refresh cases against one fake Dropbox.
 : DROPBOX-SERVED ( ^ARENA:arena -- )
    {: ar :}
-   AIO:START
-   [: TEST-DROPBOX:START
-      [: ar SERVED ;] [: TEST-DROPBOX:STOP ;] finally ;]
-   [: AIO:STOP ;] finally ;
+   TEST-DROPBOX:START
+   [: ar SERVED ;] [: TEST-DROPBOX:STOP ;] finally ;
 
 : LISTING-CASES ( ^ARENA:arena -- )
    {: ar :}

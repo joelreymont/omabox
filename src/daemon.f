@@ -451,10 +451,9 @@ PROCESS-SYMBOLS
 FUNCTION: MALLOC-TRIM malloc_trim ( n -- i32 )
 ;FUNCTION
 
-\ Freed heap pages and the arenas' spare chunks go back to the system
-\ before the daemon blocks: glibc returns only the heap's top by itself,
-\ and Habu keeps released arena chunks for reuse.
-: RELEASE-MEMORY ( -- ) 0 MALLOC-TRIM drop ARENA:TRIM ;
+\ Freed heap pages go back to the system before the daemon blocks: glibc
+\ returns only the heap's top by itself.
+: RELEASE-MEMORY ( -- ) 0 MALLOC-TRIM drop ;
 
 : SLEEP ( n ^run -- ) RELEASE-MEMORY RUN-WAIT @ execute ;
 
@@ -1094,7 +1093,7 @@ FSM:DEFINE DAEMON-RUN ( ^run ) daemon-state step-event
 
 : MACHINE ( ^run -- )
    {: x :}
-   [: x construct daemon-state preparing DAEMON-RUN ;] DROPBOX:WITH-LOOP ;
+   x construct daemon-state preparing DAEMON-RUN ;
 
 \ A code the machine does not catch stops it as an invariant.
 : GUARDED ( ^run -- )

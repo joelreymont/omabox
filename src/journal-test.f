@@ -101,6 +101,7 @@ require src/lib/fs-statx.f
 require src/lib/sqlite.f
 require src/lib/vector.f
 require src/lib/heap.f
+require src/lib/json/write.f
 require src/dropbox.f
 require src/model.f
 require src/journal.f

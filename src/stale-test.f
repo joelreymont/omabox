@@ -15,6 +15,7 @@ require src/lib/fs.f
 require src/lib/fs-mutate.f
 require src/lib/vector.f
 require src/stale.f
+require src/local.f
 
 package STALE-TEST
 private
@@ -48,7 +49,7 @@ TYPED-VARIABLE DIR str
 
 : UNREADABLE-DIRECTORY ( -- )
    s" unreadable_directory_is_one_leftover" T-LABEL
-   FS:EUID 0= if exit then
+   LOCAL:EUID 0= if exit then
    s" TMPDIR" GETENV s" stale-test-" FS:MKTEMP-DIR-IN KEEP {: tmp :}
    tmp s" unreadable" UNDER DIR !
    DIR @ FS:MAKE-DIR

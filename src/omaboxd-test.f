@@ -239,12 +239,10 @@ ARENA FIXTURES fixture
    PATHS CONFIG:JOURNAL-FILE CONFIG:ABS-PATH>STR ;
 
 \ One datagram appended to the vector, after a wait of at most n ms for
-\ one to queue: the suite runs no AIO loop, so UDP:RECEIVE makes one try.
+\ one to queue.
 : RECEIVED ( ^fixture ^VEC:vector<u8> n -- UDP:receive-result )
    {: x v:^ ms :}
-   x FIXTURE-NOTIFY @ {: fd :}
-   fd >FD ms >MS PROCESS:POLL-IN drop
-   fd UDP:>SOCKET v GOT-CAP CAP-LEN 0 >MS UDP:RECEIVE ;
+   x FIXTURE-NOTIFY @ UDP:>SOCKET v GOT-CAP CAP-LEN ms >MS UDP:RECEIVE ;
 
 : FRESH ( -- ^VEC:vector<u8> ) HEAP:ALLOCATOR 0 [type] u8 VEC:NEW ;
 

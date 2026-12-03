@@ -81,8 +81,8 @@ require src/local.f
 require src/test-client.f
 require src/test-formal.f
 
-\ LOCAL reopened for the stream a fragmenting reader feeds, its stage
-\ words, and the names of its private results' variants.
+\ LOCAL reopened for a fragmenting reader's stream, its stage words, its
+\ private results' variant names, its filename limit and DUPLICATE.
 package LOCAL
 private
 
@@ -367,6 +367,8 @@ EXPORT WRITE-STAGE-OUTCOME
 EXPORT RESTORE-OR-PRESERVE-CHANGED-GUARD
 EXPORT CONFLICT-NAME
 EXPORT RENAME-CASE-VARIANT-WITH
+EXPORT FD-NAME-MAX
+EXPORT DUPLICATE
 ;package
 
 \ JOURNAL reopened: a scan case makes its watch records refuse a stir or
@@ -478,7 +480,7 @@ FS:PATHZ-CAP BUFFER: TARGET
    ROOT$ p TARGET FS:JOIN-PATH TARGET swap >str ;
 
 \ Root opens a file and searches a directory whatever its mode.
-: ROOT-USER? ( -- bool ) FS:EUID 0 = ;
+: ROOT-USER? ( -- bool ) LOCAL:EUID 0 = ;
 
 FS:PATHZ-CAP BUFFER: LOG-AT
 
@@ -1407,13 +1409,13 @@ variable RAISED-ERRNO
 : OWNED? ( str str str str -- bool )
    {: e:str k:str p:str m:str :}
    k p CLAUSE m SB-APPEND
-   s"  owner uid " SB-APPEND FS:EUID FMT:INT$ SB-APPEND
+   s"  owner uid " SB-APPEND LOCAL:EUID FMT:INT$ SB-APPEND
    e SB$ STR:CONTAINS? ;
 
 : RUNS-AS? ( str -- bool )
    {: e:str :}
    SB-RESET s" ; Omabox runs as uid " SB-APPEND
-   FS:EUID FMT:INT$ SB-APPEND 10 SB-APPEND-C
+   LOCAL:EUID FMT:INT$ SB-APPEND 10 SB-APPEND-C
    e SB$ STR:CONTAINS? ;
 
 \ EPERM raised against a file: the one line gives the facts of the file
@@ -2532,12 +2534,6 @@ SHA256-CTX-BYTES BUFFER: PART
    {: name:str b:str :}
    name AT b FS:WRITE-ALL ;
 
-: OPEN-AT ( fd str -- fd )
-   FS:TRY-OPEN-READ-AT MATCH option
-      none OF E-FS-OPEN throw ENDOF
-      some OF ENDOF
-   ;MATCH ;
-
 : MARK ( fd str -- )
    {: f:fd p:str :}
    f LOCAL:DOWNLOAD-STAGE-XATTR MARKER true p s" test mark"
@@ -2584,7 +2580,7 @@ FS:PATHZ-CAP BUFFER: LOG-AT
 : MARKER-ROUND-TRIP ( fd -- )
    {: root:fd :}
    s" marked" s" remote" PUT-FILE
-   root s" marked" OPEN-AT {: f:fd :}
+   root s" marked" FS:OPEN-FILE-AT {: f:fd :}
    [: f MARKER-CHECKS ;] [: f FS:CLOSE-DIR ;] finally ;
 
 : STAGE-MARKER-IS-SET-READ-AND-REMOVED ( -- )
@@ -2599,7 +2595,7 @@ FS:PATHZ-CAP BUFFER: LOG-AT
 : OWNED-STAGE ( fd -- )
    {: root:fd :}
    s" owned" s" remote" PUT-FILE
-   root s" owned" OPEN-AT {: f:fd :}
+   root s" owned" FS:OPEN-FILE-AT {: f:fd :}
    [: f s" owned" MARK ;] [: f FS:CLOSE-DIR ;] finally ;
 
 : INSPECT-CASES ( fd -- )
@@ -2941,7 +2937,7 @@ variable LEASED-COUNT
 \ The file at name below the root carries the binding at offset at.
 : STATE-AT ( fd str LOCAL:binding n -- )
    {: root:fd name:str want:LOCAL:binding offset:n :}
-   root name OPEN-AT {: f:fd :}
+   root name FS:OPEN-FILE-AT {: f:fd :}
    [: f name want offset STATE-IS ;] [: f FS:CLOSE-DIR ;] finally ;
 
 variable FILES
@@ -3024,7 +3020,7 @@ variable FILES
 : V1-SLOT ( fd LOCAL:binding -- )
    {: root:fd b:LOCAL:binding :}
    0 SLOT-AT s" partial download bytes" FS:WRITE-ALL
-   root 0 LOCAL:DOWNLOAD-SLOT-NAME OPEN-AT {: f:fd :}
+   root 0 LOCAL:DOWNLOAD-SLOT-NAME FS:OPEN-FILE-AT {: f:fd :}
    [: f LOCAL:DOWNLOAD-PARTIAL-XATTR b 0 LOCAL:V1-STATE-BYTES XATTR:SET ;]
    [: f FS:CLOSE-DIR ;] finally ;
 
@@ -3105,7 +3101,7 @@ variable SLOT-PATH-U
    SLOT$ AT s" replacement" HOLDS
    s" held-slot" AT FS:FILE-SIZE 0 T=
    root s" held-slot" b 0 STATE-AT
-   root s" held-slot" OPEN-AT {: moved:fd :}
+   root s" held-slot" FS:OPEN-FILE-AT {: moved:fd :}
    [: moved TARGET EXPECTED AR @ LOCAL:STAGE-MARKER s" held-slot"
       LOCAL:MARKER$ s" missing" T$= ;]
    [: moved FS:CLOSE-DIR ;] finally ;
@@ -3594,7 +3590,7 @@ variable REMAINING
 : UNMARKED-RENAME ( fd -- )
    {: root:fd :}
    TARGET s" remote" PUT-FILE
-   root TARGET OPEN-AT {: f:fd :}
+   root TARGET FS:OPEN-FILE-AT {: f:fd :}
    [: f root TARGET WANT AR @ LOCAL:RENAMED-WITHOUT-MARKER
       root TARGET TARGET WANT true AR @ LOCAL:SYNC-INSTALLED-DOWNLOAD ;]
    [: f FS:CLOSE-DIR ;] finally ;
@@ -3614,7 +3610,7 @@ variable REMAINING
 : SEALED-COPY ( fd -- )
    {: root:fd :}
    COPY-NAME READ$ s" remote" T$=
-   root COPY-NAME OPEN-AT {: f:fd :}
+   root COPY-NAME FS:OPEN-FILE-AT {: f:fd :}
    [: f TARGET WANT AR @ LOCAL:STAGE-MARKER COPY-NAME LOCAL:MARKER$
       s" missing" T$=
       f PARTIAL? TFALSE
@@ -3633,7 +3629,7 @@ variable REMAINING
 \ and before it is made read-only.
 : INTERRUPT-COPY ( fd bool -- )
    {: root:fd unmarked:bool :}
-   root COPY-NAME OPEN-AT {: f:fd :}
+   root COPY-NAME FS:OPEN-FILE-AT {: f:fd :}
    [: unmarked if f UNMARK-WRITABLE then
       f TARGET WANT AR @ LOCAL:STAGE-MARKER COPY-NAME LOCAL:MARKER$
       unmarked if s" missing" T$= else s" expected" T$= then
@@ -4402,16 +4398,58 @@ FS:PATHZ-CAP BUFFER: SLOT-FILE-BUF
       some OF true ENDOF
    ;MATCH ;
 
+\ A name of n bytes, x each, in AR.
+: NAMED ( n -- str )
+   {: n:n :}
+   AR @ n ARENA:ALLOC drop {: p:^ :}
+   n 0 ?do [char] x p i + c! loop
+   p n >str ;
+
+\ A file named with limit bytes is made in the case's directory; one a
+\ byte longer fails with ENAMETOOLONG.
+: LIMIT-HOLDS ( n -- )
+   {: limit:n :}
+   limit NAMED AT s" " FS:WRITE-ALL
+   limit 1+ NAMED AT {: p:str :}
+   [: p s" " FS:WRITE-ALL ;] catch {: code:n :}
+   FS:ERRNO {: e:n :}
+   code 0<> TTRUE
+   e FS:ENAMETOOLONG T= ;
+
 : PARENT-LIMIT ( fd -- )
    {: root:fd :}
    root s" missing/c" LOCAL:PARENT-NAME-MAX NAME-MAX-OF TFALSE drop
    s" a/b" AT FS:MAKE-DIRS
    root s" a/b/c" LOCAL:PARENT-NAME-MAX NAME-MAX-OF TTRUE
-   root FS:FD-NAME-MAX T= ;
+   LIMIT-HOLDS ;
 
 : PARENT-NAME-MAX-ANSWERS-ITS-PARENTS-LIMIT ( -- )
    s" parent name max answers its parent's limit" T-LABEL
    [: PARENT-LIMIT ;] IN-CASE-DIR ;
+
+\ fcntl(2)'s F_GETFD, Linux's and macOS's.
+1 constant F-GETFD
+
+\ The code q throws and the FS:ERRNO it sets.
+: FAILED ( [ -- ] -- n n )
+   0 FS:CAUSE! catch {: code:n :} code FS:ERRNO ;
+
+\ DUPLICATE's copy is another, close-on-exec descriptor; DUPLICATE and
+\ FD-NAME-MAX of no descriptor fail with FS:ERRNO EBADF.
+: DESCRIPTORS ( fd -- )
+   {: root:fd :}
+   root LOCAL:DUPLICATE FD>N {: copy:n :}
+   copy root FD>N <> TTRUE
+   copy F-GETFD 0 fcntl FD:FD-CLOEXEC T=
+   copy FS:CLOSE-FD drop
+   [: -1 >FD LOCAL:DUPLICATE drop ;] FAILED
+   FS:EBADF T= E-FS-IO T=
+   [: -1 >FD LOCAL:FD-NAME-MAX drop ;] FAILED
+   FS:EBADF T= E-FS-STAT T= ;
+
+: DESCRIPTOR-WORDS-FAIL-ON-NO-DESCRIPTOR ( -- )
+   s" descriptor words fail on no descriptor" T-LABEL
+   [: DESCRIPTORS ;] IN-CASE-DIR ;
 
 \ Dropped: parallel_cold_scan_matches_single_worker_scan compares hash
 \ workers and download_promotion_cannot_invalidate_complete_scan holds the
@@ -4473,7 +4511,8 @@ FS:PATHZ-CAP BUFFER: SLOT-FILE-BUF
    EACH-RECOVERY-COPY-OUTCOME-IS-REACHED
    CASE-VARIANT-RENAME-PRESERVES-TREE-AND-RETRIES-RACES
    CASE-VARIANT-RENAME-PRESERVES-A-SWAPPED-SOURCE
-   PARENT-NAME-MAX-ANSWERS-ITS-PARENTS-LIMIT ;
+   PARENT-NAME-MAX-ANSWERS-ITS-PARENTS-LIMIT
+   DESCRIPTOR-WORDS-FAIL-ON-NO-DESCRIPTOR ;
 
 public
 

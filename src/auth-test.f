@@ -27,6 +27,9 @@
 \ 8192 bytes or more refused; unset or empty, the store that runs a
 \ program; and a path where no directory is, logged, binding a store
 \ whose LOAD answers unavailable and whose STORE throws SECRET:E-ACCESS.
+\ SECRET binds the directory store at a process's first directory bind
+\ only, so the no-directory case runs before it and the directory cases
+\ then share that store, binding no other until the last.
 \ A login's URL for RFC 7636's example verifier, written out by
 \ dropbox-sdk 0.20.3's rules, and two STARTs' verifiers.
 \ Run from the repository root: hb --load src/auth-test.f </dev/null
@@ -411,8 +414,7 @@ TYPED-VARIABLE TARGET str    \ the path a LOGGED action takes
    m $3F and 0 T=
    m $180 and $180 T=
    d BIND-FOR
-   ar LOAD STORED-FOUND
-   RECORDING ;
+   ar LOAD STORED-FOUND ;
 
 : WRITE-FILE-REFUSES-AN-EXISTING-FILE ( -- )
    s" write_file_refuses_an_existing_file" T-LABEL
@@ -425,39 +427,35 @@ TYPED-VARIABLE TARGET str    \ the path a LOGGED action takes
 : A-DIRECTORY-WITHOUT-THE-FILE-LOADS-UNAVAILABLE ( ^ARENA:arena -- )
    {: ar :}
    s" a_directory_without_the_file_loads_unavailable" T-LABEL
-   s" no-creds" SUBDIR BIND-FOR
-   ar LOAD UNAVAILABLE TTRUE
-   RECORDING ;
+   s" creds" ITEM-IN FS:REMOVE-FILE
+   ar LOAD UNAVAILABLE TTRUE ;
 
 : A-CREDENTIAL-FILE-OF-8192-BYTES-OR-MORE-IS-TOO-LARGE ( -- )
    s" a_credential_file_of_8192_bytes_or_more_is_too_large" T-LABEL
-   s" large-creds" SUBDIR BIND-FOR
-   s" large-creds" ITEM-IN {: p:str :}
+   s" creds" ITEM-IN {: p:str :}
    p FILLER CAP >str FS:WRITE-ALL
    [: LOADS ;] E-TOO-LARGE s" exceeds the supported size" LOGGED
    p FILLER CAP 1+ >str FS:WRITE-ALL
-   [: LOADS ;] E-TOO-LARGE s" exceeds the supported size" LOGGED
-   RECORDING ;
+   [: LOADS ;] E-TOO-LARGE s" exceeds the supported size" LOGGED ;
 
-\ A directory binds the directory store; unset or empty, BIND-FOR binds
-\ the store that runs PROGRAM.
+\ The directory store bound, then unset or empty: BIND-FOR binds the
+\ store that runs PROGRAM.
 : CREDENTIALS-DIRECTORY-CHOOSES-THE-DIRECTORY-STORE ( ^ARENA:arena -- )
    {: ar :}
    s" credentials_directory_chooses_the_directory_store" T-LABEL
-   s" env-creds" SUBDIR {: d:str :}
-   BINDING s" file-token" s" env-creds" ITEM-IN WRITE-FILE
+   s" creds" ITEM-IN {: p:str :}
+   p FS:REMOVE-FILE
+   BINDING s" file-token" p WRITE-FILE
    s" env-fake.out"
    s\" {\"version\":1,\"refresh_token\":\"lookup-token\",\"account_id\":\"account\",\"root_namespace_id\":\"namespace\",\"remote_root\":\"/Root\"}"
    HOLDS
    s" env-fake.status" s" 0" HOLDS
    s" env-fake" UNDER {: f:str :}
    f LOOKUP-FAKE FS:WRITE-ALL f FS:CHMOD-X f PROGRAM !
-   d BIND-FOR
    ar LOAD STORED-FOUND
    NULL-PTR 0 >str BIND-FOR
    ar LOAD FOUND
-   d BIND-FOR
-   ar LOAD STORED-FOUND
+   RECORDING
    s" " BIND-FOR
    ar LOAD FOUND
    RECORDING ;
@@ -518,12 +516,12 @@ TYPED-VARIABLE TARGET str    \ the path a LOGGED action takes
    SECRET-TOOL-OUTPUT-OF-8192-BYTES-OR-MORE-IS-TOO-LARGE
    STORED-CREDENTIAL-VERSION-2-IS-UNSUPPORTED
    STORE-FAILURE-NAMES-THE-CREDENTIAL-OPERATION
+   ar NO-DIRECTORY-BINDS-A-REFUSING-STORE
    ar WRITE-FILE-WRITES-WHAT-THE-DIRECTORY-STORE-LOADS
    WRITE-FILE-REFUSES-AN-EXISTING-FILE
    ar A-DIRECTORY-WITHOUT-THE-FILE-LOADS-UNAVAILABLE
    A-CREDENTIAL-FILE-OF-8192-BYTES-OR-MORE-IS-TOO-LARGE
    ar CREDENTIALS-DIRECTORY-CHOOSES-THE-DIRECTORY-STORE
-   ar NO-DIRECTORY-BINDS-A-REFUSING-STORE
    ar PKCE-AUTHORIZATION-USES-OFFLINE-CODE-FLOW
    ar START-DRAWS-A-FRESH-VERIFIER ;
 

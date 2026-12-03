@@ -21,8 +21,7 @@
 \ browser login exchanged and checked against the account and remote
 \ root while the service still syncs, then, with the service released
 \ and under the daemon lock, the journal bound, the refresh token
-\ stored and a new config written. DROPBOX's calls run under AIO's loop,
-\ started for them alone.
+\ stored and a new config written.
 \ From just before the release until the window closes after the restore
 \ drive and any recovery drive, SIGINT, SIGTERM and SIGHUP are caught
 \ through SIGNAL's pipe: one ends the window at its next step as a failure
@@ -897,11 +896,10 @@ ARENA JOURNALS JOURNAL:journal
 \ is the string "local.omabox"; file is closed whatever it answers.
 : OWN-MANIFEST? ( fd n ^ARENA:arena -- bool )
    {: file:fd size:n ar :}
-   NULL-PTR [: drop ar size ARENA:ALLOC drop ;] catch {: b code:n :}
-   code 0<> if file FD>N FS:CLOSE-FD drop then
-   code 0<> if code throw then
+   NULL-PTR [: drop ar ARENA:ALLOCATOR 0 [type] u8 VEC:NEW ;] catch {: b code:n :}
+   code 0<> if file FD>N FS:CLOSE-FD drop  code throw then
    file b size FS:READ-SIZED
-   b size >str JSON:PARSE {: v :}
+   b VEC:BYTES JSON:PARSE {: v :}
    v JSON:OBJECT? 0= if false exit then
    v s" id" JSON:FIND MATCH option
       some OF s" local.omabox" JSON:STRING= ENDOF
@@ -1216,7 +1214,7 @@ ARENA JOURNALS JOURNAL:journal
    FD:STDIN ar READ-CODE {: ac :}
    ar LOGINS-NEW {: a :}
    f a AUTHORIZED-CREDENTIAL-FILE !
-   [: c ac p r a ar LINK-LOGIN ;] DROPBOX:WITH-LOOP
+   c ac p r a ar LINK-LOGIN
    a ;
 
 
