@@ -137,6 +137,11 @@ overflows or it refuses, and hourly.
   brings the newer version. Asking Dropbox about each path before each local
   change would double a first sync's requests; if a list is ever seen to lag,
   mark Omabox's own changes until a list shows them.
+- **A move is a delete and an upload,** each planned on its own. While the
+  new name cannot go up (still being written, unreadable, refused), Dropbox
+  has no copy, as of any file not yet uploaded; the file itself is here.
+  Holding the delete until the upload ends would leave a move undone for good
+  on a full Dropbox: the delete frees the space that the upload needs.
 - **Upload progress.** `DROPBOX:UPLOAD` takes a quotation `[ n -- ]`, called
   with the bytes Dropbox has accepted, and one `[ str n -- ]`, called at each
   accepted append with the session's id and the bytes it confirmed, which
