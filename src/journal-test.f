@@ -4428,8 +4428,10 @@ variable CRAFT
       BEGIN SELECT RAISE(ABORT, 'test rejection'); END;" SQLITE:EXEC
    downloaded MODEL-BASELINE:PRESENT {: b :}
    ar [type] operation-baseline NEW-VECTOR {: finals :}
-   first FIRST-ID b JOURNAL-OPERATION--BASELINE:MAKE finals VEC:PUSH !
-   second FIRST-ID b JOURNAL-OPERATION--BASELINE:MAKE finals VEC:PUSH !
+   first FIRST-ID b NO-LOWER JOURNAL-OPERATION--BASELINE:MAKE
+   finals VEC:PUSH !
+   second FIRST-ID b NO-LOWER JOURNAL-OPERATION--BASELINE:MAKE
+   finals VEC:PUSH !
    j HELD-JOURNAL !  ar HELD-ARENA !  finals FINALS !
    [: COMPLETE-FINALS ;] SQLITE:E-SQL d s" test rejection" ar LOGGED
    j one ar BASELINE NO-BASELINE? TTRUE

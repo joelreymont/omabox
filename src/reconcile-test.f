@@ -421,6 +421,16 @@
 \ - A-DELETE-A-DELTA-OMITS-STAYS-DELETED: a file and a folder deleted here,
 \   then on Dropbox, do not come back, and the delta that lists their
 \   deletion changes nothing.
+\ - AN-UNLOWERED-UPLOAD-DELETED-ON-DROPBOX-GOES-HERE: /U+13A0.txt,
+\   /U+13A0dir and /U+13A0dir/a.txt, whose path_lower keeps U+13A0, are
+\   sent, omitted by a delta, listed and deleted on Dropbox, and go here;
+\   so they do when no listing ever holds them, and under ordinary names.
+\ - AN-UNLOWERED-UPLOAD-READ-BACK-GOES-HERE: so does /U+13A0.txt when its
+\   upload's answer was lost and the next pass reads it back, which logs
+\   the one line its listing would.
+\ - AN-UNLOWERED-UPLOAD-HOLDS-ITS-KEY-BELOW-THE-ROOT: Docs/U+13A0.txt sent
+\   below /Sync is held and Docs stays a folder; the file's deletion on
+\   Dropbox takes the file alone.
 \ A file written during every pass, after its scan, against the fake
 \ Dropbox; each such pass answers fresh:
 \ - A-FILE-WRITTEN-IN-EVERY-PASS-HOLDS-UP-NO-OTHER: files new and edited
@@ -2457,6 +2467,11 @@ ARENA LISTED DROPBOX:entry
 \ /U+13A0dir, uppercase in Habu's tables, and its file a.txt.
 : UNLOWERED-DIR$ ( -- str ) S\" /\xe1\x8e\xa0dir" ;
 : UNLOWERED-CHILD$ ( -- str ) S\" /\xe1\x8e\xa0dir/a.txt" ;
+
+\ The path without its leading "/".
+: UNSLASHED ( str -- str )
+   {: p:str :}
+   p 1 p STR:len 1- STR:SLICE ;
 
 \ /U+AB70dir, U+13A0dir's lowercase, as /U+AB70Dir.
 : LOWERED-DIR-ENTRY ( ^ARENA:arena -- ^DROPBOX:entry )
@@ -8770,6 +8785,130 @@ TYPED-VARIABLE AWAY-AT str
    x rec PASSED COMPLETE RESTED-IN TTRUE
    d x STEP-GONE ;
 
+\ What the fake answers a pass that makes the folder at f and a file in it:
+\ the file's plan makes the folder first too.
+: FOLDER-MADE-TWICE ( str -- ) dup FOLDER-MADE FOLDER-MADE ;
+
+\ The file at p, the folder at f and its file at c, each "/" and its name
+\ as Dropbox lowercases it, made here and sent.
+: THREE-SENT ( ^run str str str str -- )
+   {: x rec:str p:str f:str c:str :}
+   s" cursor-none" x RUN-ARENA @ EMPTY-PAGE
+   f FOLDER-MADE-TWICE
+   x f UNSLASHED MKDIR-IN
+   x c UNSLASHED NOTE$ WRITE-IN
+   x p UNSLASHED NOTE$ WRITE-IN
+   x rec PASSED COMPLETE 3 3 0 COUNTED ;
+
+\ A pass whose delta lists the three as they were sent.
+: THREE-LISTED ( ^run str str str str -- )
+   {: x rec:str p:str f:str c:str :}
+   x RUN-ARENA @ {: ar :}
+   NOTE$ ar IDENTITY {: h:DROPBOX:hash :}
+   [: p p s" 01701" h FILE-JSON+ COMMA+ f f FOLDER-JSON+ COMMA+
+      c c s" 01702" h FILE-JSON+ ;]
+   ar ENTRIES s" cursor-lists" false PAGE
+   x rec PASSED COMPLETE RESTED-IN TTRUE
+   x p UNSLASHED EXISTS-IN? TTRUE
+   x c UNSLASHED EXISTS-IN? TTRUE ;
+
+\ A pass whose delta lists p and f as deleted, f with all beneath it,
+\ deletes the three here.
+: THREE-DELETED ( ^run str str str str -- )
+   {: x rec:str p:str f:str c:str :}
+   x RUN-ARENA @ {: ar :}
+   [: p p DELETED-JSON+ COMMA+ f f DELETED-JSON+ ;]
+   ar ENTRIES s" cursor-gone" false PAGE
+   x rec PASSED COMPLETE 3 3 0 COUNTED
+   x p UNSLASHED EXISTS-IN? TFALSE
+   x c UNSLASHED EXISTS-IN? TFALSE
+   x f UNSLASHED EXISTS-IN? TFALSE ;
+
+\ The three sent, then a delta that omits them and, where listed is set,
+\ one that lists them, then their deletion on Dropbox.
+: SENT-THEN-DELETED ( str str str bool ^ARENA:arena -- )
+   {: p:str f:str c:str listed:bool ar :}
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x rec p f c THREE-SENT
+   x rec s" cursor-omits" OMITTED
+   listed if x rec p f c THREE-LISTED then
+   x rec p f c THREE-DELETED
+   d x STEP-GONE ;
+
+: AN-UNLOWERED-UPLOAD-DELETED-ON-DROPBOX-GOES-HERE ( ^ARENA:arena -- )
+   {: ar :}
+   s" an unlowered upload omitted, listed, then deleted there goes here"
+   T-LABEL
+   UNLOWERED$ UNLOWERED-DIR$ UNLOWERED-CHILD$ true ar
+   SENT-THEN-DELETED
+   s" so does one never listed" T-LABEL
+   UNLOWERED$ UNLOWERED-DIR$ UNLOWERED-CHILD$ false ar
+   SENT-THEN-DELETED
+   s" so does an upload whose name Dropbox lowercases as Omabox does"
+   T-LABEL
+   s" /x.txt" s" /xdir" s" /xdir/a.txt" true ar SENT-THEN-DELETED ;
+
+\ The upload Dropbox took and did not answer is read back in the next
+\ pass, which holds its key as an answered one does and logs it; its
+\ listing then changes and logs nothing.
+: AN-UNLOWERED-UPLOAD-READ-BACK-GOES-HERE ( ^ARENA:arena -- )
+   {: ar :}
+   s" an unlowered upload read back, then deleted on Dropbox, goes here"
+   T-LABEL
+   TEST-DROPBOX:RESET
+   s" cursor-none" ar EMPTY-PAGE
+   UPLOAD-ROUTE$ 500 s" " s" " s" {}" TEST-DROPBOX:ROUTE-SCRIPT!
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   UNLOWERED$ UNSLASHED {: p:str :}
+   x p NOTE$ WRITE-IN
+   x rec PASSED COMPLETE drop
+   x PENDING-OF VEC:COUNT 1 T=
+   p s" rev-taken" NOTE$ ar FILE-AT
+   s" cursor-omits" ar EMPTY-PAGE
+   d [: x rec PASSED COMPLETE 0 1 1 COUNTED ;] ar LOGGED {: t:str :}
+   t S\" `\xe1\x8e\xa0.txt`, not as Omabox does; it is kept unsupported"
+   STR:CONTAINS? TTRUE
+   x p NOTE$ s" rev-taken" ar REMOTE-FILE BASELINE-AT
+   NOTE$ ar IDENTITY {: h:DROPBOX:hash :}
+   [: s" rev-taken" h UNLOWERED-JSON+ ;] ar ENTRIES s" cursor-lists" false
+   PAGE
+   d [: x rec PASSED COMPLETE 0 0 1 COUNTED ;] ar LOGGED STR:len 0 T=
+   [: UNLOWERED$ dup DELETED-JSON+ ;] ar ENTRIES s" cursor-gone" false
+   PAGE
+   x rec PASSED COMPLETE 1 1 0 COUNTED
+   x p EXISTS-IN? TFALSE
+   d x STEP-GONE ;
+
+\ Docs/U+13A0.txt sent below the root /Sync holds its key alone: Docs stays
+\ a folder, here and in the journal, when the file is deleted on Dropbox.
+: AN-UNLOWERED-UPLOAD-HOLDS-ITS-KEY-BELOW-THE-ROOT ( ^ARENA:arena -- )
+   {: ar :}
+   s" an unlowered upload holds its key alone below the root" T-LABEL
+   TEST-DROPBOX:RESET
+   s" cursor-none" ar EMPTY-PAGE
+   s" /sync/docs" FOLDER-MADE-TWICE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   s" /Sync" x RUN-LINK @ REPLAY-LINK:ROOT !
+   x s" Docs" MKDIR-IN
+   x S\" Docs/\xe1\x8e\xa0.txt" NOTE$ WRITE-IN
+   x rec PASSED COMPLETE 2 2 0 COUNTED
+   x RUN-JOURNAL @ ar JOURNAL-RECORDS {: rs :}
+   rs s" docs" ar CANONICAL OBSERVED-IN
+   REMOTE-DIRECTORY MODEL:REMOTE-OBSERVATION= TTRUE
+   rs S\" docs/\xea\xad\xb0.txt" ar CANONICAL OBSERVED-IN
+   MODEL-UNKNOWN--REASON:UNSUPPORTED REMOTE-UNKNOWN
+   MODEL:REMOTE-OBSERVATION= TTRUE
+   [: S\" /sync/docs/\xe1\x8e\xa0.txt" dup DELETED-JSON+ ;] ar ENTRIES
+   s" cursor-gone" false PAGE
+   x rec PASSED COMPLETE 1 1 0 COUNTED
+   x S\" Docs/\xe1\x8e\xa0.txt" EXISTS-IN? TFALSE
+   x s" Docs" SYNCED-DIRECTORY
+   d x STEP-GONE ;
+
 \ The listing, then the probe, with no delete between or after.
 : TWO-LISTS$ ( -- str ) s" /2/files/list_folder /2/files/list_folder" ;
 
@@ -8903,6 +9042,9 @@ TYPED-VARIABLE RACED str
    ar AN-UPLOAD-RECOVERY-SENT-STAYS-HERE
    ar A-PARENT-A-DELTA-OMITS-STAYS-HERE
    ar A-DELETE-A-DELTA-OMITS-STAYS-DELETED
+   ar AN-UNLOWERED-UPLOAD-DELETED-ON-DROPBOX-GOES-HERE
+   ar AN-UNLOWERED-UPLOAD-READ-BACK-GOES-HERE
+   ar AN-UNLOWERED-UPLOAD-HOLDS-ITS-KEY-BELOW-THE-ROOT
    ar DROPBOX-DIRECTORY-THAT-GAINED-AN-ENTRY-IS-NOT-DELETED-FROM-A-STALE-INVENTORY
    ar A-CHILD-CREATED-AFTER-THE-SCAN-IS-KEPT-AND-THE-NEXT-PASS-UPLOADS-IT
    ar NONEMPTY-DIRECTORY-DELETE-REOBSERVES-AND-SYNCS-THE-NEW-CHILD ;

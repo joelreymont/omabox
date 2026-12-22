@@ -2048,12 +2048,14 @@ ARENA OFFLINE-LINKS REPLAY:link
    k FMT:SB-INT SB$ ;
 
 \ o applied to f's plan, by the folder delete when del is set; the
-\ summary.
+\ summary. A create reads the client's entry; a delete has no client.
 : APPLIED$
    ( REPLAY:mutation-outcome bool JOURNAL:journal JOURNAL:plan-record
      ^ARENA:arena -- str )
    {: o del:bool j plan ar :}
-   j NO-ROOT s" " plan ar OFFLINE ar REPLAY:PASS-OVER {: r :}
+   ar OFFLINE {: l :}
+   del 0= if ar TEST-CLIENT:IDLE l REPLAY-LINK:CLIENT ! then
+   j NO-ROOT s" " plan l ar REPLAY:PASS-OVER {: r :}
    del if o r REPLAY:APPLY-FOLDER-DELETE-MUTATION
    else o r REPLAY:APPLY-FOLDER-MUTATION then
    REPLAY:EVENT$ r REPLAY:PASS-BLOCKED @ j ar JOURNAL$
@@ -3529,6 +3531,20 @@ ARENA FILE-CASES file-case
    GONE-STATE APPLIED-AS ar DELETE-PASSED
    GONE-STATE CHANGED-AS ar DELETE-PASSED ;
 
+\ The client may hold an earlier answer's entry, its strings freed: here
+\ the link has no client to read one from.
+: A-FINISHED-FILE-DELETE-READS-NO-ENTRY ( ^ARENA:arena -- )
+   {: ar :}
+   s" a finished file delete reads no entry" T-LABEL
+   s" f" OLD-REV MODEL-OPERATION:DELETE-REMOTE ar CASE-PLAN
+   {: d:str j plan :}
+   j NO-ROOT s" " plan ar OFFLINE ar REPLAY:PASS-OVER {: r :}
+   GONE-STATE APPLIED-AS r REPLAY:APPLY-DELETE-MUTATION
+   REPLAY:EVENT$ s" done" T$=
+   r REPLAY:PASS-REPORT @ COMPLETED 1 T=
+   j JOURNAL:CLOSE
+   d GONE ;
+
 
 \ ---- the remote replay loop
 
@@ -4020,7 +4036,8 @@ variable SIDES
    ar AN-UNREACHED-REMOTE-SIDE-ENDS-THE-PASS
    ar A-REFUSED-REFRESH-ENDS-THE-PASS
    ar APPLY-DELETE-MUTATION-COVERS-EVERY-OUTCOME
-   ar A-DELETE-BEFORE-A-FOLDER-LEAVES-ITS-PLAN-PENDING ;
+   ar A-DELETE-BEFORE-A-FOLDER-LEAVES-ITS-PLAN-PENDING
+   ar A-FINISHED-FILE-DELETE-READS-NO-ENTRY ;
 
 \ The link: the main client, its token fetched, and a status in a
 \ runtime directory of its own.

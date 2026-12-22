@@ -1958,8 +1958,8 @@ ENUM listed done ;ENUM
       some OF UNSUPPORTED-REASON? ENDOF
    ;MATCH ;
 
-\ Logs a mismatched entry unless an earlier pass published its key
-\ unsupported.
+\ Logs a mismatched entry unless its key is unsupported already: an earlier
+\ pass logged it, or the journal when its upload ended.
 : MISMATCHED ( mismatch ^refresh -- )
    {: m r :}
    m MISMATCH-UNMAKE {: d:str l:str k :}

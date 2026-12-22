@@ -31,7 +31,8 @@
 \ hashes gone. Its publish applies them in SQL, so an unchanged row keeps
 \ its rowid and an unchanged scan writes nothing. Between scans, completing
 \ an operation that made a file or folder here adds its missing local row,
-\ and completing one made on Dropbox writes the remote row it left there.
+\ and completing one made on Dropbox writes the remote row it left there,
+\ or the hold where Dropbox lowercases the path otherwise.
 \ A full listing stages its changes in temporary tables too, a batch per
 \ transaction, as the rows they leave; its publish streams those rows
 \ into the remote inventory, each path spelled at every part by the
@@ -4451,10 +4452,12 @@ ENUM operation-completion
    VARIANT plan-completed ;VARIANT
 ;ENUM
 
-\ A final operation and the baseline it resulted in.
+\ A final operation and the baseline it resulted in; lower is its path's
+\ part of the path_lower Dropbox answered, if it answered one.
 STRUCTURE operation-baseline
    FIELD id operation-id
    FIELD baseline MODEL:baseline
+   FIELD lower option<MODEL:path>
 ;STRUCTURE
 
 \ One durable conflict, the planner's payload whole.
@@ -4804,44 +4807,75 @@ STRUCTURE operation-state
    c path ar MODEL:FOLD path o MODEL-REMOTE--RECORD:MAKE
    ENSURE-REMOTE RECORD-WRITTEN ;
 
-\ Each folder above the path, outermost first: Dropbox holds each of them
-\ once it holds the path.
-: PARENTS-ENSURED ( SQLITE:connection MODEL:path ^ARENA:arena -- )
-   {: c path ar :}
+\ Each folder above the path whose key the lower path l begins with,
+\ outermost first: Dropbox holds each of them once it holds the path. One
+\ it lowercases otherwise is held by its own completion or listing.
+: PARENTS-ENSURED
+   ( SQLITE:connection MODEL:path MODEL:path ^ARENA:arena -- )
+   {: c path l ar :}
    path MODEL:PATH>STR str> {: p:^ u:n :}
    u 0 ?do
       p i + c@ SLASH = if
-         c p i >str MODEL:>PATH REMOTE-DIRECTORY ar REMOTE-ENSURED
+         p i >str MODEL:>PATH {: dir :}
+         l MODEL:PATH>STR dir ar MODEL:FOLD MODEL:KEY>STR STR:STARTS-WITH?
+         if c dir REMOTE-DIRECTORY ar REMOTE-ENSURED then
       then
    loop ;
 
-\ The remote row of what Dropbox answered it now holds at the path, beneath
-\ any hold: until a listing shows that, the row before it reads as Dropbox
-\ having deleted, kept or restored the path.
+\ Logs the hold once, here: the listing logs no entry whose key is held.
+: HOLD-LOG ( MODEL:path MODEL:path -- )
+   {: path l :}
+   LOG:WARN s" journal" LOG:LINE s" Dropbox lowercases `" LOG:TEXT+
+   path MODEL:PATH>STR LOG:TEXT+ s" ` as `" LOG:TEXT+
+   l MODEL:PATH>STR LOG:TEXT+
+   s" `, not as Omabox does; it is kept unsupported" LOG:TEXT+ LOG:;LINE ;
+
+\ The entry at the lower path l, as its listing leaves it: the record where
+\ l is the path's key, else a hold on the key, spelled as the path. A record
+\ in its place would outlive the entry's listed deletion, which only lifts
+\ the hold.
+: ENTRY-ENTERED
+   ( SQLITE:connection MODEL:path MODEL:path
+     MODEL:observation<MODEL:remote> ^ARENA:arena -- )
+   {: c path l o ar :}
+   c path l ar PARENTS-ENSURED
+   path ar MODEL:FOLD {: k :}
+   k MODEL:KEY>STR l MODEL:PATH>STR STR:= if
+      c path o ar REMOTE-ENSURED exit
+   then
+   c l k path HOLD-WRITTEN
+   path l HOLD-LOG ;
+
+\ What Dropbox answered it now holds at the path, with its lower path if it
+\ answered one, entered beneath any hold: until a listing shows that, the
+\ row before it reads as Dropbox having deleted, kept or restored the path.
 : WRITE-REMOTE
-   ( SQLITE:connection MODEL:path MODEL:baseline ^ARENA:arena -- )
-   {: c path b ar :}
+   ( SQLITE:connection MODEL:path MODEL:baseline option<MODEL:path>
+     ^ARENA:arena -- )
+   {: c path b lower ar :}
+   path ar MODEL:FOLD {: k :}
+   lower MATCH option
+      none OF k MODEL:KEY>STR MODEL:>PATH ENDOF
+      some OF ENDOF
+   ;MATCH {: l :}
    c UNSETTLE
    b MATCH MODEL:baseline
-      absent OF c path ar MODEL:FOLD ar SUBTREE-DELETED ENDOF
+      absent OF c k ar SUBTREE-DELETED ENDOF
       present OF
-         {: r :} c path ar PARENTS-ENSURED
-         c path r MODEL-OBSERVATION:PRESENT ar REMOTE-ENSURED
+         {: r :} c path l r MODEL-OBSERVATION:PRESENT ar ENTRY-ENTERED
       ENDOF
-      directory OF
-         c path ar PARENTS-ENSURED
-         c path REMOTE-DIRECTORY ar REMOTE-ENSURED
-      ENDOF
+      directory OF c path l REMOTE-DIRECTORY ar ENTRY-ENTERED ENDOF
    ;MATCH
    c SETTLE ;
 
 \ The final operation, its plan and the actual baseline completed, with
-\ the local row of what it made here or the remote row of what it left on
-\ Dropbox; the path's conflicts are resolved.
+\ the local row of what it made here or the remote row or hold of what it
+\ left on Dropbox; the path's conflicts are resolved.
 : COMPLETE-FINAL
    ( SQLITE:connection operation-id operation-state MODEL:operation
-     MODEL:baseline ^ARENA:arena -- operation-completion )
-   {: c id s o b ar :}
+     MODEL:baseline option<MODEL:path> ^ARENA:arena
+     -- operation-completion )
+   {: c id s o b lower ar :}
    o b OPERATION-MATCHES-BASELINE? 0= if
       construct operation-completion baseline-mismatch exit
    then
@@ -4852,7 +4886,7 @@ STRUCTURE operation-state
       none OF ENDOF
       some OF {: r :} c r ar ADD-LOCAL ENDOF
    ;MATCH
-   o ON-DROPBOX? if c path b ar WRITE-REMOTE then
+   o ON-DROPBOX? if c path b lower ar WRITE-REMOTE then
    c path ar MODEL:FOLD RETIRE-CONFLICTS
    c plan FINISH-PLAN
    c plan START-RECOVERY-RETENTION
@@ -4862,8 +4896,9 @@ STRUCTURE operation-state
 \ baseline, the final one with its own.
 : COMPLETE-IN-ORDER
    ( SQLITE:connection operation-id operation-state MODEL:operation
-     option<MODEL:baseline> ^ARENA:arena -- operation-completion )
-   {: c id s o b ar :}
+     option<MODEL:baseline> option<MODEL:path> ^ARENA:arena
+     -- operation-completion )
+   {: c id s o b lower ar :}
    c s LATER? if
       b SOME-BASELINE? if
          construct operation-completion unexpected-baseline exit
@@ -4873,29 +4908,32 @@ STRUCTURE operation-state
    then
    b MATCH option
       none OF construct operation-completion baseline-required ENDOF
-      some OF {: r :} c id s o r ar COMPLETE-FINAL ENDOF
+      some OF {: r :} c id s o r lower ar COMPLETE-FINAL ENDOF
    ;MATCH ;
 
 : COMPLETE-FOUND
    ( SQLITE:connection operation-id operation-state
-     option<MODEL:baseline> ^ARENA:arena -- operation-completion )
-   {: c id s b ar :}
+     option<MODEL:baseline> option<MODEL:path> ^ARENA:arena
+     -- operation-completion )
+   {: c id s b lower ar :}
    s OPERATION-STATE-UNMAKE {: plan ordinal done:bool path json:str :}
    done if construct operation-completion already-completed exit then
    json path ar DECODE-OPERATION {: o :}
    c s EARLIER MATCH option
       some OF construct operation-completion waiting-for-earlier-operation
       ENDOF
-      none OF c id s o b ar COMPLETE-IN-ORDER ENDOF
+      none OF c id s o b lower ar COMPLETE-IN-ORDER ENDOF
    ;MATCH ;
 
+: NO-LOWER ( -- option<MODEL:path> ) OPTION:NONE ;
+
 : COMPLETE-OPERATION-IN
-   ( SQLITE:connection operation-id option<MODEL:baseline> ^ARENA:arena
-     -- operation-completion )
-   {: c id b ar :}
+   ( SQLITE:connection operation-id option<MODEL:baseline>
+     option<MODEL:path> ^ARENA:arena -- operation-completion )
+   {: c id b lower ar :}
    c id ar READ-STEP MATCH option
       none OF construct operation-completion not-found ENDOF
-      some OF {: s :} c id s b ar COMPLETE-FOUND ENDOF
+      some OF {: s :} c id s b lower ar COMPLETE-FOUND ENDOF
    ;MATCH ;
 
 : COMPLETE-ALL
@@ -4903,8 +4941,9 @@ STRUCTURE operation-state
      ^VEC:vector<operation-completion> ^ARENA:arena -- )
    {: c finals outcomes ar :}
    finals VEC:COUNT 0 ?do
-      finals i VEC:AT @ JOURNAL-OPERATION--BASELINE:UNMAKE {: id b :}
-      c id b OPTION:SOME ar COMPLETE-OPERATION-IN outcomes VEC:PUSH !
+      finals i VEC:AT @ JOURNAL-OPERATION--BASELINE:UNMAKE {: id b lower :}
+      c id b OPTION:SOME lower ar COMPLETE-OPERATION-IN
+      outcomes VEC:PUSH !
    loop ;
 
 
@@ -4962,17 +5001,19 @@ public
 \ Completes one operation in its plan's order; the final one completes
 \ its plan and writes its resulting baseline, and the local row of a file
 \ or folder it made here or the remote row of what it left on Dropbox, in
-\ the same transaction.
+\ the same transaction. It takes no lower path: a final operation on
+\ Dropbox goes to COMPLETE-FINAL-OPERATIONS.
 : COMPLETE-OPERATION
    ( journal operation-id option<MODEL:baseline> ^ARENA:arena
      -- operation-completion )
    {: j id b ar :}
    j >CONNECTION {: c :}
-   c [: c id b ar COMPLETE-OPERATION-IN ;]
+   c [: c id b NO-LOWER ar COMPLETE-OPERATION-IN ;]
    SQLITE:WITH-TRANSACTION ;
 
 \ Completes independent final operations in one transaction: all, or
-\ none when one throws; an outcome for each, in order.
+\ none when one throws; an outcome for each, in order. One whose lower
+\ path is not its path's key holds the key as its listing would.
 : COMPLETE-FINAL-OPERATIONS
    ( journal ^VEC:vector<operation-baseline> ^ARENA:arena
      -- ^VEC:vector<operation-completion> )

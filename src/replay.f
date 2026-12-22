@@ -185,12 +185,14 @@ ARENA REPORTS replay-report
 
 : NO-BASELINE ( -- option<MODEL:baseline> ) OPTION:NONE ;
 
+: NO-LOWER ( -- option<MODEL:path> ) OPTION:NONE ;
+
 : FINAL-PATH ( final-completion -- MODEL:path )
    FINAL-COMPLETION-UNMAKE {: id p b :} p ;
 
 : >REQUEST ( final-completion -- JOURNAL:operation-baseline )
    FINAL-COMPLETION-UNMAKE {: id p b :}
-   id b JOURNAL-OPERATION--BASELINE:MAKE ;
+   id b NO-LOWER JOURNAL-OPERATION--BASELINE:MAKE ;
 
 : REQUESTS
    ( ^VEC:vector<final-completion> ^ARENA:arena
@@ -300,12 +302,17 @@ private
    s" journal rejected an ordered preservation completion"
    INVALID ;
 
-\ Completes a plan's final operation and writes its baseline.
+\ Completes a plan's final operation on Dropbox and writes its baseline
+\ and what Dropbox now holds, at the lower path it answered, if any.
 : COMPLETE-FINAL
    ( JOURNAL:journal JOURNAL:planned-operation MODEL:path MODEL:baseline
-     ^ARENA:arena -- )
-   {: j op path b ar :}
-   j op OPERATION-ID b OPTION:SOME ar JOURNAL:COMPLETE-OPERATION
+     option<MODEL:path> ^ARENA:arena -- )
+   {: j op path b lower ar :}
+   ar ARENA:ALLOCATOR 0 [type] JOURNAL:operation-baseline VEC:NEW
+   {: reqs :}
+   op OPERATION-ID b lower JOURNAL-OPERATION--BASELINE:MAKE
+   reqs VEC:PUSH !
+   j reqs ar JOURNAL:COMPLETE-FINAL-OPERATIONS 0 VEC:AT @
    FINAL-DONE? if exit then
    path REJECTED-FINAL ;
 
@@ -2346,11 +2353,26 @@ private
 
 \ ---- folder outcomes
 
-\ The completion is written at once and counted.
-: COMPLETED ( MODEL:baseline ^pass -- apply-event )
-   {: b r :}
-   r PASS-JOURNAL @ r PASS-OPERATION @ r RUN-PATH b r PASS-ARENA @
-   COMPLETE-FINAL
+\ The part below the link's root of the path_lower of the entry the
+\ client's last answer made, valid until its next request; none from a
+\ client that read no entry. A delete may leave an earlier answer's entry,
+\ its strings freed, so none asks after one.
+: ANSWERED-LOWER ( ^pass -- option<MODEL:path> )
+   PASS-LINK @ {: l :}
+   l CLIENT DROPBOX:ENTRY DROPBOX-ENTRY:LOWER @ SPAN:$ {: s:str :}
+   s STR:len 0= if NO-LOWER exit then
+   0 l REPLAY-LINK:ROOT @ SLASH STR:COUNT-CHAR 1+ 0 ?do
+      s SLASH rot STR:SPLIT-NEXT drop {: part:str next:n :} next
+   loop
+   {: at:n :}
+   s at s STR:len at - STR:SLICE MODEL:>PATH OPTION:SOME ;
+
+\ The completion is written at once and counted, with the lower path of
+\ what Dropbox made, if it made anything.
+: COMPLETED ( MODEL:baseline option<MODEL:path> ^pass -- apply-event )
+   {: b lower r :}
+   r PASS-JOURNAL @ r PASS-OPERATION @ r RUN-PATH b lower
+   r PASS-ARENA @ COMPLETE-FINAL
    1 r COUNTED construct apply-event done ;
 
 : PENDING-REMOTE ( ^pass -- apply-event )
@@ -2360,7 +2382,9 @@ private
 : FOLDER-MADE ( remote-path-state ^pass -- apply-event )
    {: r :}
    MATCH remote-path-state
-      folder OF MODEL-BASELINE:DIRECTORY r COMPLETED ENDOF
+      folder OF
+         MODEL-BASELINE:DIRECTORY r ANSWERED-LOWER r COMPLETED
+      ENDOF
       absent OF r STALE ENDOF
       file OF drop r STALE ENDOF
       unsupported OF r STALE ENDOF
@@ -2388,7 +2412,7 @@ private
 : FOLDER-GONE ( remote-path-state ^pass -- apply-event )
    {: r :}
    MATCH remote-path-state
-      absent OF MODEL-BASELINE:ABSENT r COMPLETED ENDOF
+      absent OF MODEL-BASELINE:ABSENT NO-LOWER r COMPLETED ENDOF
       file OF drop r IMPOSSIBLE-APPLIED ENDOF
       folder OF r IMPOSSIBLE-APPLIED ENDOF
       unsupported OF r IMPOSSIBLE-APPLIED ENDOF
@@ -2509,7 +2533,9 @@ ENUM file-mutation add replace ;ENUM
 : FILE-STORED ( remote-path-state ^pass -- apply-event )
    {: r :}
    MATCH remote-path-state
-      file OF MODEL-BASELINE:PRESENT r COMPLETED ENDOF
+      file OF
+         MODEL-BASELINE:PRESENT r ANSWERED-LOWER r COMPLETED
+      ENDOF
       absent OF r IMPOSSIBLE-UPLOAD ENDOF
       folder OF r IMPOSSIBLE-UPLOAD ENDOF
       unsupported OF r IMPOSSIBLE-UPLOAD ENDOF
@@ -2583,7 +2609,7 @@ ENUM file-mutation add replace ;ENUM
 \ Only the plan's last operation writes the absent baseline.
 : FILE-DELETED ( ^pass -- apply-event )
    {: r :}
-   r LAST? if MODEL-BASELINE:ABSENT r COMPLETED exit then
+   r LAST? if MODEL-BASELINE:ABSENT NO-LOWER r COMPLETED exit then
    r COMPLETED-NONFINAL ;
 
 : FILE-GONE ( remote-path-state ^pass -- apply-event )
