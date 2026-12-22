@@ -53,7 +53,9 @@
 \ plans ending at BATCH-BOUND with its last plan whole, the next batch
 \ above it; a completed download plan kept by every prune, the one at
 \ open included, until it is forgotten or a new root's activation
-\ deletes it, and a completed upload plan not;
+\ deletes it, and a completed upload plan not; one call that forgets a
+\ completed download plan leaving a live plan and one whose recovery
+\ copy is pending;
 \ the keys EACH-UNSETTLED-PATH visits, in byte order, none
 \ settled, and
 \ KNOWN-PATH-AT at a held key and at keys nothing holds, and its subtree
@@ -4925,9 +4927,22 @@ variable CRAFT
    j CLOSE
    d GONE ;
 
+\ A plan superseded while its replacement's recovery copy is pending.
+: RECOVERY-HELD ( journal ^ARENA:arena -- plan-id )
+   {: j ar :}
+   s" old" s" rev-current" REMOTE-FILE s" new" ar PRESERVED-REPLACE
+   {: ops :}
+   j s" replace.txt" DISPLAY ops ar RECORD-PLAN RECORDED-PLAN {: plan :}
+   j plan 1 NTH-ID s" recovery/replace.txt" DISPLAY ar
+   RECORD-RECOVERY-INTENT RECORDED-RECOVERY drop
+   j plan >ID ar SUPERSEDE-PLAN SUPERSEDED? TTRUE
+   plan >ID ;
+
 \ A completed download plan outlives every prune, the one at open
-\ included, until FORGET-COMPLETED-PLAN; a completed upload plan does
-\ not, and a live plan is never forgotten.
+\ included, until FORGET-COMPLETED; a completed upload plan does
+\ not. One call with an id already gone, a live plan, a completed plan
+\ whose recovery copy is still pending and the completed download plan
+\ forgets the last alone.
 : COMPLETED-DOWNLOAD-PLANS-WAIT-TO-BE-FORGOTTEN ( ^ARENA:arena -- )
    {: ar :}
    s" completed_download_plans_wait_to_be_forgotten" T-LABEL
@@ -4941,8 +4956,6 @@ variable CRAFT
    j s" download.txt" DISPLAY download ar RECORD-PLAN RECORDED-PLAN >ID
    {: down :}
    j ar COMPLETED-DOWNLOAD-PLANS VEC:COUNT 0 T=
-   j down FORGET-COMPLETED-PLAN
-   j >CONNECTION down ar READ-PLAN PLAN-GONE? TFALSE
    j up ar SUPERSEDE-PLAN SUPERSEDED? TTRUE
    j down ar SUPERSEDE-PLAN SUPERSEDED? TTRUE
    j CLOSE
@@ -4953,8 +4966,16 @@ variable CRAFT
    kept 0 VEC:AT @ >ID down ID= TTRUE
    k PRUNE-COMPLETED-WORK 0 T=
    k ar COMPLETED-DOWNLOAD-PLANS VEC:COUNT 1 T=
-   k down FORGET-COMPLETED-PLAN
+   k s" live.txt" DISPLAY download ar RECORD-PLAN RECORDED-PLAN >ID
+   {: live :}
+   k ar RECOVERY-HELD {: held :}
+   ar [type] plan-id NEW-VECTOR {: ids :}
+   up ids VEC:PUSH ! live ids VEC:PUSH ! held ids VEC:PUSH !
+   down ids VEC:PUSH !
+   k ids FORGET-COMPLETED
    k >CONNECTION down ar READ-PLAN PLAN-GONE? TTRUE
+   k >CONNECTION live ar READ-PLAN PLAN-GONE? TFALSE
+   k >CONNECTION held ar READ-PLAN PLAN-GONE? TFALSE
    k ar COMPLETED-DOWNLOAD-PLANS VEC:COUNT 0 T=
    k CLOSE
    d GONE ;

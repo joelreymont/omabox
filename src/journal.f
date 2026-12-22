@@ -510,7 +510,7 @@ private
 \ record holds and none of whose operations installs a Dropbox file, its
 \ operations' upload sessions first, then its operations: the three
 \ deletes select the same plans. A plan with such an operation waits for
-\ FORGET-COMPLETED-PLAN, after its stage is retired.
+\ FORGET-COMPLETED, after its stages are retired.
 : PRUNE ( SQLITE:connection -- n )
    {: c :}
    c s" DELETE FROM upload_sessions WHERE operation_id IN (
@@ -566,7 +566,7 @@ public
 \ Removes completed plans, their operations and their operations'
 \ upload sessions, that no pending recovery needs; completed recovery
 \ records stay, and so does every completed plan with an operation that
-\ installs a Dropbox file, until FORGET-COMPLETED-PLAN. Answers the
+\ installs a Dropbox file, until FORGET-COMPLETED. Answers the
 \ plans removed.
 : PRUNE-COMPLETED-WORK ( journal -- n )
    >CONNECTION {: c :}
@@ -4924,13 +4924,17 @@ public
    c [: c id x ar [: FINISH-WITH-CONFLICT-IN ;] ENCODING ;]
    SQLITE:WITH-TRANSACTION ;
 
-\ Deletes the completed plan with this id, its operations and their
-\ upload sessions, unless a pending or unretained recovery record holds
-\ it; a live plan, or one already gone, is left as it is.
-: FORGET-COMPLETED-PLAN ( journal plan-id -- )
-   {: j id :}
+\ Deletes the completed plans with these ids, their operations and
+\ their upload sessions, in one transaction, but each that a pending or
+\ unretained recovery record holds; a live plan, or one already gone, is
+\ left as it is. One transaction, as each commit syncs the disk several
+\ times under the lock that keeps readers out.
+: FORGET-COMPLETED ( journal ^VEC:vector<plan-id> -- )
+   {: j ids :}
+   ids VEC:COUNT 0= if exit then
    j >CONNECTION {: c :}
-   c [: c id FORGET-PLAN ;] SQLITE:WITH-TRANSACTION ;
+   c [: ids VEC:COUNT 0 ?do c ids i VEC:AT @ FORGET-PLAN loop ;]
+   SQLITE:WITH-TRANSACTION ;
 
 \ Retires a stale live plan without advancing or deleting its baseline.
 : SUPERSEDE-PLAN ( journal plan-id ^ARENA:arena -- plan-supersede )

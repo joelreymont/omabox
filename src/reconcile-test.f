@@ -223,7 +223,8 @@
 \ stage of a plan that ended at the copy's name with its content, while
 \ a blocked plan at its conflicted path stands; and keeps a plan
 \ whose stage's directory refuses the removal, one line logged for its
-\ path in each of two passes, while other.txt downloads:
+\ path in each of two passes, while other.txt downloads and the plans
+\ ended before and after it are forgotten:
 \ - a_superseded_download_plan_retires_its_verified_stage
 \ - an_ended_download_plan_retires_its_verified_stage
 \ - an_ended_replace_plan_retires_its_verified_stage
@@ -347,6 +348,9 @@
 \   answered 500 ends with both listed folders made; its status shows
 \   neither as deleted here, and the pass over the reopened journal
 \   installs the file, both folders kept and no delete sent.
+\ - A-STOP-BEFORE-A-BATCH-IS-FORGOTTEN-LEAVES-IT-FOR-THE-NEXT-PASS: a
+\   trigger refuses the second of two ended download plans, their stages
+\   gone: the pass throws and forgets neither; the next forgets both.
 \ - LOST-LOCAL-ROWS-COME-BACK-BEFORE-PLANNING: a synced journal reopened
 \   with baselines but no local row, as release 0.2.1 could leave one:
 \   the next pass scans every row back before it plans, so it sends no
@@ -4795,7 +4799,8 @@ variable AHEAD-FOUND
 \ A stage whose directory refuses its removal, as DENIED-RETIREMENT in
 \ local-test sets up, keeps its ended plan for the next pass, one line
 \ logged for its path in each of two passes; other.txt downloads in the
-\ first pass all the same.
+\ first pass all the same, and the first pass forgets the plans ended
+\ before and after it, one with its stage, one whose stage is gone.
 : A-FAILED-RETIREMENT-KEEPS-ITS-PLAN-WHILE-THE-PASS-GOES-ON
    ( ^ARENA:arena -- )
    {: ar :}
@@ -4804,17 +4809,22 @@ variable AHEAD-FOUND
    TEST-DROPBOX:RESET
    ar STEP-RUN {: d:str x :}
    d x PASS-READY {: rec:str :}
+   x s" before.txt" OBSOLETE$ VERIFIED-STAGE {: before:str :}
    x s" ro" IN-ROOT {: ro:str :}
    ro FS:MAKE-DIR
    x [: x s" ro/ended.txt" OBSOLETE$ PRESTAGED ;] IN-ACTIVE-ROOT
    x s" ro" STAGE-IN {: sp:str :}
    ar STALE-REMOTE {: rem :}
+   x x s" before.txt" rem INSTALLING rem ENDED
    x x s" ro/ended.txt" rem INSTALLING rem ENDED
+   x x s" after.txt" rem INSTALLING rem ENDED
+   x DOWNLOADS-ENDED 3 T=
    s" other.txt" s" rev-other" REFUSED$ ar SERVES
    s" ro-listed" ar REFUSED-PAGE
    s" ro-again" ar EMPTY-PAGE
    ro $140 FS:CHMOD-MODE
    [: d x rec sp REFUSED-PASS
+      before FS:EXISTS? TFALSE
       x s" other.txt" IN-ROOT REFUSED$ HOLDS-BYTES
       d x rec sp REFUSED-PASS ;]
    [: ro FS:MODE-PRIVATE-DIR FS:CHMOD-MODE ;] finally
@@ -7888,15 +7898,49 @@ $180 constant MODE-0600
    TEST-DROPBOX:SEEN$ FIRST-SYNC-SEEN$ T$=
    d x STEP-GONE ;
 
+\ The run's journal at d changed by the SQL.
+: JOURNAL-ALTERED ( str ^run str -- )
+   {: d:str x sql:str :}
+   d x JOURNAL-FILE SQLITE:OPEN {: c :}
+   c sql SQLITE:EXEC
+   c SQLITE:CLOSE ;
+
+\ A pass stopped between the removal of a batch's stages and the commit
+\ that forgets its plans forgets none; the next pass forgets them all,
+\ their stages gone.
+: A-STOP-BEFORE-A-BATCH-IS-FORGOTTEN-LEAVES-IT-FOR-THE-NEXT-PASS
+   ( ^ARENA:arena -- )
+   {: ar :}
+   s" a_stop_before_a_batch_is_forgotten_leaves_it_for_the_next_pass"
+   T-LABEL
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" one.txt" OBSOLETE$ VERIFIED-STAGE {: sp:str :}
+   ar STALE-REMOTE {: rem :}
+   x x s" one.txt" rem INSTALLING rem ENDED
+   x x s" two.txt" rem INSTALLING rem ENDED
+   d x s" CREATE TRIGGER stops BEFORE DELETE ON plans
+      WHEN hex(OLD.path) = hex('two.txt')
+      BEGIN SELECT RAISE(ABORT, 'test stop'); END;" JOURNAL-ALTERED
+   s" both-absent" ar EMPTY-PAGE
+   d [: [: x rec PASSED PASS-ANY ;] SQLITE:E-SQL TTHROWSQ ;] ar LOGGED
+   s" test stop" STR:CONTAINS? TTRUE
+   sp FS:EXISTS? TFALSE
+   x DOWNLOADS-ENDED 2 T=
+   d x s" DROP TRIGGER stops" JOURNAL-ALTERED
+   s" both-absent-again" ar EMPTY-PAGE
+   x rec PASSED COMPLETE drop
+   x DOWNLOADS-ENDED 0 T=
+   d x STEP-GONE ;
+
 : LOCAL-ROWS ( ^run -- n ) RUN-JOURNAL @ JOURNAL:LOCAL-COUNT ;
 
 \ The run's journal closed, its local rows deleted, then opened again.
 : LOCAL-ROWS-LOST ( str ^run -- )
    {: d:str x :}
    x RUN-JOURNAL @ JOURNAL:CLOSE
-   d x JOURNAL-FILE SQLITE:OPEN {: c :}
-   c s" DELETE FROM local_observations" SQLITE:EXEC
-   c SQLITE:CLOSE
+   d x s" DELETE FROM local_observations" JOURNAL-ALTERED
    d x OPENED-AGAIN
    x LOCAL-ROWS 0 T= ;
 
@@ -8115,6 +8159,7 @@ TYPED-VARIABLE RACED str
    ar LOCAL-DIRECTORY-DELETION-REMOVES-DROPBOX-DIRECTORIES-AFTER-THEIR-ENTRIES
    ar LOCAL-DIRECTORY-DELETION-WAITS-FOR-UNSYNCHRONIZED-DROPBOX-ENTRIES
    ar A-STOPPED-FIRST-SYNC-DELETES-NOTHING
+   ar A-STOP-BEFORE-A-BATCH-IS-FORGOTTEN-LEAVES-IT-FOR-THE-NEXT-PASS
    ar LOST-LOCAL-ROWS-COME-BACK-BEFORE-PLANNING
    ar A-DELETION-SCANNED-BEFORE-ITS-REMOTE-CREATE-REACHES-DROPBOX
    ar A-REPLACED-FILE-GETS-ITS-MISSING-LOCAL-ROW

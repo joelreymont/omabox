@@ -4315,10 +4315,12 @@ ENUM pass-state DERIVE eq
       ENDOF
    ;MATCH ;
 
-\ The completed plan forgotten once each of its stages is settled.
+\ The completed plan's stages retired; its id joins settled, the plans
+\ to forget, once each of them is settled.
 : RETIRE-STAGES-OF
-   ( fd ^run ^VEC:vector<str> JOURNAL:plan-record ^ARENA:arena -- )
-   {: root:fd r logged p ar :}
+   ( fd ^run ^VEC:vector<str> ^VEC:vector<JOURNAL:plan-id>
+     JOURNAL:plan-record ^ARENA:arena -- )
+   {: root:fd r logged settled p ar :}
    p JOURNAL-PLAN--RECORD:UNMAKE {: id path ops s :}
    true ops VEC:COUNT 0 ?do
       ops i VEC:AT @ INSTALLED-SOURCE MATCH option
@@ -4328,7 +4330,7 @@ ENUM pass-state DERIVE eq
          ENDOF
       ;MATCH
    loop
-   if r RUN-JOURNAL @ id JOURNAL:FORGET-COMPLETED-PLAN then ;
+   if id settled VEC:PUSH ! then ;
 
 \ A conflict copy's recorded stage that nothing may install any more,
 \ removed, then forgotten once settled.
@@ -4339,13 +4341,19 @@ ENUM pass-state DERIVE eq
    root r logged target c ar STAGE-SETTLED?
    if r RUN-JOURNAL @ target c JOURNAL:FORGET-COPY-STAGE then ;
 
+\ The batch's plans whose stages are settled are forgotten together,
+\ after the last stage: a stop before then leaves plans whose stages the
+\ next pass finds absent, so it forgets them.
 : RETIRE-BATCH
    ( ^VEC:vector<JOURNAL:plan-record> ^ARENA:arena fd ^run
      ^VEC:vector<str> ^ARENA:arena -- bool )
    {: done ar root:fd r logged each :}
+   ar [type] JOURNAL:plan-id NEW-VECTOR {: settled :}
    done VEC:COUNT 0 ?do
-      root r logged done i VEC:AT @ each RETIRE-STAGES-OF each ARENA:RESET
+      root r logged settled done i VEC:AT @ each RETIRE-STAGES-OF
+      each ARENA:RESET
    loop
+   r RUN-JOURNAL @ settled JOURNAL:FORGET-COMPLETED
    true ;
 
 : RETIRE-ROOTED ( fd ^run -- )
@@ -4362,11 +4370,12 @@ ENUM pass-state DERIVE eq
    each ARENA:RELEASE ;
 
 \ Each completed download plan's verified stages removed, unless a live
-\ plan holds the same path and content, then the plan forgotten; a stage
-\ a held conflict copy's record names stays, and its plan with it; so too
-\ each conflict copy's recorded stage that nothing may install any more,
-\ then its record. A plan or stage whose retirement failed stays for the
-\ next pass, as all do while the configured root is not the active one.
+\ plan holds the same path and content, then the plan forgotten with its
+\ batch; a stage a held conflict copy's record names stays, and its plan
+\ with it; so too each conflict copy's recorded stage that nothing may
+\ install any more, then its record. A plan or stage whose retirement
+\ failed stays for the next pass, as all do while the configured root is
+\ not the active one.
 : RETIRE-STAGES ( ^run -- )
    {: r :}
    r RUN-JOURNAL @ r ROOT$ LOCAL:OPEN-ACTIVE-ROOT MATCH option
