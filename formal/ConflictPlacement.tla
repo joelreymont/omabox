@@ -8,6 +8,12 @@
 \* the root gone (unrooted). Waiting is the key on the pass's waiting
 \* vector, which the sweep reads. A pass whose planning leaves a path out,
 \* or finds the root changed, never sweeps.
+\*
+\* A folder collision, a file at the name of the other side's folder, takes
+\* the same step, unrecorded at its start: placed queues the plan that
+\* settles it, which recorded then stands for; taken is the system refusing
+\* the file's copy or its rename; changed is also the local file renamed
+\* aside, whose path the next scan reads; its block goes in the sweep after.
 
 Starts == {"recorded", "early", "open"}
 Ends == {"placed", "taken", "refused", "changed", "unrooted"}
@@ -15,9 +21,10 @@ Ends == {"placed", "taken", "refused", "changed", "unrooted"}
 Oks == {"recorded", "early", "placed", "taken", "refused"}
 Rows == {"none", "early", "due"}
 
-\* at: the table's state; row: the path's block; recorded: the conflict
-\* is recorded; how: the input that ended the step, "none" before;
-\* waiting: the key is on the waiting vector; swept: the sweep has run.
+\* at: the table's state; row: the path's block; recorded: the conflict,
+\* or the collision's plan, is recorded; how: the input that ended the
+\* step, "none" before; waiting: the key is on the waiting vector; swept:
+\* the sweep has run.
 VARIABLES at, row, recorded, how, waiting, swept
 
 vars == <<at, row, recorded, how, waiting, swept>>
@@ -103,8 +110,9 @@ TypeOK ==
     /\ waiting \in BOOLEAN
     /\ swept \in BOOLEAN
 
-\* Copies are prepared only for an unrecorded conflict whose block, if
-\* any, is due: one waiting out its block is neither staged nor hashed.
+\* Copies are prepared only for an unrecorded conflict or collision whose
+\* block, if any, is due: one waiting out its block is neither staged nor
+\* hashed nor renamed.
 PreparesOnlyOpen == at = "preparing" => ~recorded /\ row # "early"
 
 \* The key waits exactly when the step ended taken or early.

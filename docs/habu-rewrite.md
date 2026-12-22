@@ -118,9 +118,10 @@ overflows or it refuses, and hourly.
   fetch ends that pass, and the next blocks the path. A conflict's copy that
   the system refuses, even during its fetch, blocks the conflict, planned or
   new, as `local-rejected` too, and both copies are tried again when it is
-  due. The copy of Dropbox's file that a folder here displaces is held for the
-  pass instead, as the `RECONCILE:PASS` item says. A rename of a case variant
-  or to a copy name still ends the pass when the system refuses it.
+  due. A folder collision the system refuses to settle, by the copy of
+  Dropbox's file beside the folder here or by the rename of the file here to its
+  copy name, blocks its path the same way, with every path beneath it held. A
+  rename of a case variant still ends the pass when the system refuses it.
   One word, `REPLAY:DOWNLOAD-BLOCKAGE`, classifies every
   Dropbox answer that fails a download. One table maps each code and
   `DROPBOX:reply` to a disposition and status text.
@@ -138,11 +139,12 @@ overflows or it refuses, and hourly.
   Apart from Rust, a path that changed since the scan is left out of that
   pass, which syncs the others before it answers `fresh`.
   `DAEMON` validates the account, not the pass. Apart from Rust, a download
-  refused `locked` blocks its path, and so does a directory collision's copy
-  that Dropbox or the system refuses or that fails verification, with every
-  path beneath it, for that pass, unplanned, and so does a replayed conflict's
-  remote copy whose download fails for its path. An upload Dropbox refuses for
-  a content hash mismatch blocks its path too, where Rust ends the pass.
+  refused `locked` blocks its path, and so does a replayed conflict's remote
+  copy whose download fails for its path. A directory collision's copy that
+  Dropbox refuses or that fails verification blocks its path, with every path
+  beneath it, for that pass, unplanned; one the system refuses is blocked
+  until its retry time, as the Failures item says. An upload Dropbox refuses
+  for a content hash mismatch blocks its path too, where Rust ends the pass.
 - **A listing is taken as current.** An older entry of a path listed without
   the newer one would put an old version back here, or delete a file made
   again. That takes two lists in a row that lag Omabox's own finished

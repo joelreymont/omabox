@@ -2323,18 +2323,20 @@ ENUM prepared-collision
    construct prepared-collision fresh ;
 
 \ prepare_directory_collision's local file, renamed aside to its
-\ file-copy name; the path is observed again.
+\ file-copy name, or blocked where it is when the system refuses that for
+\ its path, as LOCAL has logged. Renamed or not, the path is observed
+\ again; any other failure passes up.
 : RENAME-ASIDE
    ( fd ^run MODEL:path MODEL:local n -- prepared-collision )
    {: root:fd r path file max:n :}
    file MODEL-LOCAL:UNMAKE {: c :}
    r RUN-JOURNAL @ path c construct file-copy-origin local max
    r RUN-ARENA @ FILE-COPY-PATH {: dst :}
-   root path PATH$ dst PATH$ LOCAL:RENAME-FILE-COPY
-   MATCH LOCAL:rename-outcome
-      renamed OF FRESH-COLLISION ENDOF
-      retry OF FRESH-COLLISION ENDOF
-   ;MATCH ;
+   [: root path PATH$ dst PATH$ LOCAL:RENAME-FILE-COPY drop ;] catch
+   {: code:n :}
+   code 0= if FRESH-COLLISION exit then
+   root code FS:ERRNO REPLAY:REFUSED? 0= if code throw then
+   MODEL-BLOCKAGE:LOCAL-REJECTED construct prepared-collision blocked ;
 
 \ prepare_directory_collision's plan once Dropbox's file is copied: its
 \ delete on Dropbox, then the directory there.
@@ -2353,8 +2355,7 @@ ENUM prepared-collision
 : SOME-COLLISION ( prepared-collision -- option<prepared-collision> )
    OPTION:SOME ;
 
-\ The collision at path held for this pass, its copy blocked b, logged
-\ once.
+\ The collision at path, its copy blocked b, logged once.
 : COPY-BLOCKED
    ( MODEL:blockage MODEL:path -- option<prepared-collision> )
    {: b path :}
@@ -3559,8 +3560,9 @@ ENUM live-step held superseded fresh root-changed ;ENUM
 : STATUS-OF ( JOURNAL:plan-record -- JOURNAL:plan-status )
    JOURNAL-PLAN--RECORD:UNMAKE {: id p ops s :} s ;
 
-\ Whether the blockage leaves a conflict's copy no place until its retry
-\ time: its name or its stage's is taken, or the system refuses it there.
+\ Whether the blockage leaves a conflict's or a collision's copy no place
+\ until its retry time: its name or its stage's is taken, or the system
+\ refuses it there.
 : NO-PLACE? ( MODEL:blockage -- bool )
    MATCH MODEL:blockage
       unsupported-file-size OF false ENDOF
@@ -3757,12 +3759,19 @@ ENUM live-step held superseded fresh root-changed ;ENUM
       root-changed OF construct pass-event root-changed ENDOF
    ;MATCH ;
 
-\ A new conflict being placed, and the planning's answer once it ends.
+\ What is placed: a new conflict's copies, or, of the two sides of a folder
+\ collision, the file under its file-copy name.
+ENUM subject
+   VARIANT conflict FIELD conflict MODEL:conflict ;VARIANT
+   VARIANT collision FIELD collision MODEL:collision ;VARIANT
+;ENUM
+
+\ A subject being placed, and the planning's answer once it ends.
 STRUCTURE placement DERIVE addr
    FIELD planning ^planning
    FIELD key MODEL:key
    FIELD path MODEL:path
-   FIELD conflict MODEL:conflict
+   FIELD subject subject
    FIELD reason MODEL:blockage
    FIELD answer pass-event
 ;STRUCTURE
@@ -3786,14 +3795,22 @@ ENUM placement-copies placed taken refused changed unrooted ;ENUM
       ENDOF
    ;MATCH ;
 
+\ A collision is never recorded: its plan settles it.
+: RECORDED? ( ^placement -- bool )
+   {: x :}
+   x PLACEMENT-SUBJECT @ MATCH subject
+      conflict OF
+         {: c :} x PLANNING-OF x PLACEMENT-KEY @ c CONFLICT-RECORDED?
+      ENDOF
+      collision OF drop false ENDOF
+   ;MATCH ;
+
 : PLACE-START ( ^placement -- placement-start )
    {: x :}
-   x PLANNING-OF {: pl :}
-   x PLACEMENT-KEY @ {: k :}
-   pl k x PLACEMENT-CONFLICT @ CONFLICT-RECORDED? if
-      construct placement-start recorded exit
+   x RECORDED? if construct placement-start recorded exit then
+   x PLANNING-OF x PLACEMENT-KEY @ EARLY? if
+      construct placement-start early exit
    then
-   pl k EARLY? if construct placement-start early exit then
    construct placement-start open ;
 
 \ A copy without a place waits for its retry time, as taken; any other
@@ -3813,25 +3830,65 @@ ENUM placement-copies placed taken refused changed unrooted ;ENUM
       source-changed OF construct placement-copies changed ENDOF
    ;MATCH ;
 
-: PLACE-COPIES ( ^placement -- placement-copies )
-   {: x :}
-   x PLANNING-OF PLANNING-RUN @ x PLACEMENT-PATH @ x PLACEMENT-CONFLICT @
-   PREPARE-CONFLICT MATCH option
+: PLACE-CONFLICT ( MODEL:conflict ^placement -- placement-copies )
+   {: c x :}
+   x PLANNING-OF PLANNING-RUN @ x PLACEMENT-PATH @ c PREPARE-CONFLICT
+   MATCH option
       none OF construct placement-copies unrooted ENDOF
       some OF x COPIES-OF ENDOF
    ;MATCH ;
 
-: RECORD-NEW ( ^placement -- )
+\ A collision's plan queued places it, unless the root changed.
+: PLACE-PLAN ( JOURNAL:operation-plan ^placement -- placement-copies )
+   {: plan x :}
+   x PLANNING-OF x PLACEMENT-PATH @ plan PUSH-PLAN MATCH pass-event
+      ok OF construct placement-copies placed ENDOF
+      fresh OF construct placement-copies changed ENDOF
+      root-changed OF construct placement-copies unrooted ENDOF
+   ;MATCH ;
+
+\ A local file renamed aside leaves its path changed, to be observed again.
+: PLACE-COLLISION ( MODEL:collision ^placement -- placement-copies )
+   {: col x :}
+   x PLANNING-OF PLANNING-RUN @ x PLACEMENT-PATH @ col
+   PREPARE-DIRECTORY-COLLISION MATCH prepared-collision
+      root-changed OF construct placement-copies unrooted ENDOF
+      fresh OF construct placement-copies changed ENDOF
+      blocked OF x PLACE-BLOCKED ENDOF
+      plan OF x PLACE-PLAN ENDOF
+   ;MATCH ;
+
+: PLACE-COPIES ( ^placement -- placement-copies )
    {: x :}
+   x PLACEMENT-SUBJECT @ MATCH subject
+      conflict OF x PLACE-CONFLICT ENDOF
+      collision OF x PLACE-COLLISION ENDOF
+   ;MATCH ;
+
+: RECORD-PLACED ( MODEL:conflict ^placement -- )
+   {: c x :}
    x PLANNING-OF {: pl :}
-   pl JOURNAL-OF x PLACEMENT-PATH @ x PLACEMENT-CONFLICT @ pl ARENA-OF
+   pl JOURNAL-OF x PLACEMENT-PATH @ c pl ARENA-OF
    JOURNAL:RECORD-CONFLICT drop
    1 pl PLANNING-CONFLICT-COUNT +! ;
 
+\ A placed collision is settled by the plan PLACE-PLAN queued.
+: RECORD-NEW ( ^placement -- )
+   {: x :}
+   x PLACEMENT-SUBJECT @ MATCH subject
+      conflict OF x RECORD-PLACED ENDOF
+      collision OF drop ENDOF
+   ;MATCH ;
+
+\ Held for this pass, a collision with its subtree.
 : HOLD-NEW ( ^placement -- )
    {: x :}
    x PLANNING-OF {: pl :}
-   pl x PLACEMENT-KEY @ HELD+ 1 pl PLANNING-HELD-COPIES +! ;
+   x PLACEMENT-KEY @ {: k :}
+   x PLACEMENT-SUBJECT @ MATCH subject
+      conflict OF drop pl k HELD+ 1 pl PLANNING-HELD-COPIES +! ENDOF
+      collision OF drop pl k HOLD-TREE ENDOF
+   ;MATCH ;
 
 \ Held, and its block left for STALE-BLOCKS to keep.
 : WAIT-NEW ( ^placement -- )
@@ -3850,14 +3907,18 @@ ENUM placement-copies placed taken refused changed unrooted ;ENUM
    JOURNAL:BLOCK-NEW-CONFLICT
    x WAIT-NEW ;
 
+\ Held, and left out of the pass.
 : STALE-NEW ( ^placement -- )
-   construct pass-event fresh swap PLACEMENT-ANSWER ! ;
+   {: x :}
+   x HOLD-NEW
+   construct pass-event fresh x PLACEMENT-ANSWER ! ;
 
 : UNROOT-NEW ( ^placement -- )
    construct pass-event root-changed swap PLACEMENT-ANSWER ! ;
 
-\ One new conflict's copies, after formal/ConflictPlacement.tla; once
-\ STALE-BLOCKS has run, a block is left exactly when the step waited.
+\ One new conflict or folder collision placed, after
+\ formal/ConflictPlacement.tla; once STALE-BLOCKS has run, a block is left
+\ exactly when the step waited.
 FSM:DEFINE CONFLICT-PLACEMENT ( ^placement ) placement-state placement-start
    IN deciding  PLACE-START
       recorded  -         >ended
@@ -3872,30 +3933,25 @@ FSM:DEFINE CONFLICT-PLACEMENT ( ^placement ) placement-state placement-start
    FINAL ended  -
 ;DEFINE
 
-\ A recorded conflict's copies are the user's to edit, move or delete;
-\ one whose copies wait out a block is held, nothing staged or hashed.
-: NEW-CONFLICT
-   ( ^planning MODEL:key MODEL:path MODEL:conflict -- pass-event )
-   {: pl k path c :}
+\ One that waits out a block is held, nothing staged, hashed or renamed.
+: PLACE
+   ( ^planning MODEL:key MODEL:path subject -- pass-event )
+   {: pl k path s :}
    pl ARENA-OF PLACEMENTS-NEW {: x :}
    pl x PLACEMENT-PLANNING !  k x PLACEMENT-KEY !
-   path x PLACEMENT-PATH !  c x PLACEMENT-CONFLICT !
+   path x PLACEMENT-PATH !  s x PLACEMENT-SUBJECT !
    construct pass-event ok x PLACEMENT-ANSWER !
    x construct placement-state deciding CONFLICT-PLACEMENT
    x PLACEMENT-ANSWER @ ;
 
-\ A collision whose copy is blocked, or whose path is to be observed
-\ again, is held.
+\ A recorded conflict's copies are the user's to edit, move or delete.
+: NEW-CONFLICT
+   ( ^planning MODEL:key MODEL:path MODEL:conflict -- pass-event )
+   construct subject conflict PLACE ;
+
 : NEW-COLLISION
    ( ^planning MODEL:key MODEL:path MODEL:collision -- pass-event )
-   {: pl k path col :}
-   pl PLANNING-RUN @ path col PREPARE-DIRECTORY-COLLISION
-   MATCH prepared-collision
-      root-changed OF construct pass-event root-changed ENDOF
-      fresh OF pl k HOLD-TREE construct pass-event fresh ENDOF
-      blocked OF drop pl k HOLD-TREE construct pass-event ok ENDOF
-      plan OF {: plan :} pl path plan PUSH-PLAN ENDOF
-   ;MATCH ;
+   construct subject collision PLACE ;
 
 \ reconcile_published's decision at a path no live plan holds.
 : NEW-DECISION ( ^planning path-decision -- pass-event )
@@ -4088,7 +4144,8 @@ FSM:DEFINE CONFLICT-PLACEMENT ( ^placement ) placement-state placement-start
    false ;
 
 \ A conflict block goes unless this pass left its path waiting; a path
-\ placed, refused, held otherwise or no longer conflicting loses it.
+\ placed, refused, held otherwise or no longer in conflict or collision
+\ loses it.
 : STALE-BLOCKS ( ^planning -- )
    {: pl :}
    pl JOURNAL-OF pl ARENA-OF JOURNAL:CONFLICT-BLOCK-KEYS {: v :}

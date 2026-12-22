@@ -703,10 +703,13 @@ create ROOT-Z $2E c, 0 c,
 : ROOT-OPEN? ( fd -- bool )
    FD>N ROOT-Z CHANGE-OK 0 FACCESSAT 0= ;
 
+public
+
 \ Whether the system refused a change for its path: by permission, by an
 \ attribute, for its name's length, or by a mount in use or read-only below
 \ a root that takes changes itself. A root that takes none refuses every
-\ path.
+\ path. A caller gives the open root the change was made below, the code it
+\ threw and FS:ERRNO as the throw left it, which this word leaves as it is.
 : REFUSED? ( fd n n -- bool )
    {: root:fd code:n e:n :}
    code LOCAL:E-UNREADABLE = if true exit then
@@ -715,6 +718,8 @@ create ROOT-Z $2E c, 0 c,
    e FS:ENAMETOOLONG = or
    0= if false exit then
    root ROOT-OPEN? ;
+
+private
 
 \ Whether a scan would find the run's file where the refused operation
 \ found it. An operation that moves its file aside may have stopped there:

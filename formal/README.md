@@ -112,12 +112,12 @@ must leave the inventory and cursor from before them unchanged; any other
 deletion of durable entries requires a complete validated publication. A delta
 keeps an entry it does not name; a full listing replaces every entry.
 
-`ConflictPlacement` checks one new conflict's step, `CONFLICT-PLACEMENT`, and
-the sweep after it: copies are prepared only for an unrecorded conflict whose
-block is due or absent, and a block is left exactly when the step ended with a
-copy name or stage place taken or refused by the system, or early with its block
-kept. With no sweep after it, as after a crash, only such a taken or refused
-place wrote one.
+`ConflictPlacement` checks the step of one new conflict or folder collision,
+`CONFLICT-PLACEMENT`, and the sweep after it: copies are prepared only for an
+unrecorded one whose block is due or absent, and a block is left exactly when
+the step ended with a copy name or stage place taken or refused by the system, a
+collision's rename aside included, or early with its block kept. With no sweep
+after it, as after a crash, only such a taken or refused place wrote one.
 
 `ServiceDrive` checks one drive of the user unit toward each goal, `DRIVING` in
 `src/service.f`. Any observation may read any state, and any step may fail, a

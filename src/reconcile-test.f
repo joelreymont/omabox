@@ -516,6 +516,15 @@
 \ - A-REFUSED-DROPBOX-COPY-BLOCKS-ONLY-ITS-PATH: a file deleted here and
 \   edited on Dropbox, whose copy is refused before its download is asked
 \   for, and, ro/ made read-only as Dropbox answers or in mid-body, after.
+\ A folder and a file at one name, ro/node, whose settling the system
+\ refuses in ro/, made read-only: two passes hold it and what is beneath
+\ it, the first syncing another file, the second trying nothing, and the
+\ status names it; once due and ro/ writable both sides are kept as an
+\ ordinary collision keeps them, and no block is left:
+\ - A-REFUSED-COLLISION-COPY-BLOCKS-ONLY-ITS-PATH: a folder here, whose copy
+\   of Dropbox's file is refused before its download is asked for.
+\ - A-REFUSED-RENAME-ASIDE-BLOCKS-ONLY-ITS-PATH: a file here, whose rename
+\   to its copy name is refused.
 \ The root and exclusions against the fake Dropbox, Rust's tests of the
 \ same names:
 \ - replaced_local_root_never_replays_pending_deletion
@@ -10044,19 +10053,24 @@ variable SWAPS
 
 : HELD-EDIT$ ( -- str ) s" edited here while Dropbox's edit was held" ;
 
-\ ro/ in the baseline, and quiet.txt, new here. Dropbox's edit of
-\ ro/f.txt, whose baseline is kept, is on the first page and quiet.txt's
-\ upload on the second; the status can be rendered.
+\ ro/ in the baseline, and quiet.txt, new here. The status can be rendered.
+: RO-BESIDE-QUIET ( ^run -- )
+   {: x :}
+   x s" ro" MKDIR-IN  x s" ro" SEED-DIRECTORY-BASELINE
+   x s" quiet.txt" SIBLING$ WRITE-IN
+   x RUN-JOURNAL @ s" dbid:account" s" namespace" s" "
+   JOURNAL-DROPBOX--BINDING:MAKE x RUN-ARENA @ JOURNAL:BIND-DROPBOX-ROOT
+   BOUND-ANY ;
+
+\ RO-BESIDE-QUIET's root. Dropbox's edit of ro/f.txt, whose baseline is
+\ kept, is on the first page and quiet.txt's upload on the second.
 : EDITED-IN-RO ( ^run MODEL:remote -- )
    {: x kept :}
    x RUN-ARENA @ {: ar :}
    s" rev-edit" EDIT-BODY$ s" copy-listed" ar LISTED-IN-RO
    s" quiet.txt" s" 01701" SIBLING$ s" copy-again" ar LISTED-ALONE
-   x s" ro" MKDIR-IN  x s" ro" SEED-DIRECTORY-BASELINE
-   x s" ro/f.txt" kept SEED-BASELINE
-   x s" quiet.txt" SIBLING$ WRITE-IN
-   x RUN-JOURNAL @ s" dbid:account" s" namespace" s" "
-   JOURNAL-DROPBOX--BINDING:MAKE ar JOURNAL:BIND-DROPBOX-ROOT BOUND-ANY ;
+   x RO-BESIDE-QUIET
+   x s" ro/f.txt" kept SEED-BASELINE ;
 
 : RO-COPY ( ^run LOCAL:conflict-side str -- str )
    {: x side b:str :}
@@ -10074,13 +10088,17 @@ variable SWAPS
    10 STR:COUNT-CHAR lines T=
    x CONFLICTS-OF VEC:COUNT 0 T= ;
 
+\ The status names the block at path p, as refused, and nothing else.
+: REFUSED-SHOWN ( str ^run str -- )
+   {: d:str x p:str :}
+   d x STATUS$ s\" Omabox status:\n" p x RUN-ARENA @ LONG-LINE T$= ;
+
 \ The path's block, its plan's or its new conflict's, is what the status
 \ names, and its baseline is kept.
 : COPY-SHOWN ( str ^run MODEL:remote -- )
    {: d:str x kept :}
    x s" ro/f.txt" kept BASELINE-AT
-   d x STATUS$ s\" Omabox status:\n" s" ro/f.txt" x RUN-ARENA @ LONG-LINE
-   T$= ;
+   d x s" ro/f.txt" REFUSED-SHOWN ;
 
 \ A pass over ro/, writable again, records the conflict, Dropbox's copy
 \ placed; no block is left and nothing was deleted on Dropbox.
@@ -10132,26 +10150,34 @@ variable SWAPS
    x rec HELD-EDIT$ BOTH-RECOVERED
    d x STEP-GONE ;
 
-\ The run's one conflict block is ro/f.txt's, as refused, and no plan is
-\ blocked; ro/ is empty and Dropbox was asked for got downloads.
-: DROPBOX-COPY-HELD ( ^run n -- )
-   {: x got:n :}
+\ The run's one conflict block is path p's, as refused, not due, and no plan
+\ is blocked or pending.
+: ONE-REFUSED ( ^run str -- )
+   {: x p:str :}
    x BLOCKS-OF {: v :}
    v VEC:COUNT 1 T=
    v VEC:COUNT 1 <> if exit then
    v 0 VEC:AT @ JOURNAL-CONFLICT--BLOCK:UNMAKE {: path why at:n :}
-   path MODEL:PATH>STR s" ro/f.txt" T$=
+   path MODEL:PATH>STR p T$=
    SB-RESET why REASON+ SB$ s" local-rejected" T$=
    at epoch-seconds > TTRUE
-   x 0 HELD-REFUSED
+   x 0 HELD-REFUSED ;
+
+\ ro/f.txt is ONE-REFUSED; ro/ is empty and Dropbox was asked for got
+\ downloads.
+: DROPBOX-COPY-HELD ( ^run n -- )
+   {: x got:n :}
+   x s" ro/f.txt" ONE-REFUSED
    x s" ro" IN-ROOT s" " NAMES-ARE
    DOWNLOAD$ TEST-DROPBOX:CALLS got T= ;
 
-\ ro/f.txt's conflict block due now.
-: RO-BLOCK-DUE ( ^run -- )
-   {: x :}
-   x RUN-JOURNAL @ s" ro/f.txt" MODEL:>PATH MODEL-BLOCKAGE:LOCAL-REJECTED 0
+\ The conflict block at path p due now.
+: REFUSED-DUE ( ^run str -- )
+   {: x p:str :}
+   x RUN-JOURNAL @ p MODEL:>PATH MODEL-BLOCKAGE:LOCAL-REJECTED 0
    x RUN-ARENA @ JOURNAL:BLOCK-NEW-CONFLICT ;
+
+: RO-BLOCK-DUE ( ^run -- ) s" ro/f.txt" REFUSED-DUE ;
 
 \ How long, in ms, the status file may take to show the paused download:
 \ less than the fake's own wait for RESUME-BODY.
@@ -10243,6 +10269,117 @@ READ-CAP BUFFER: STATUS-BUF
    {: ar :}
    ar A-REFUSED-CONFLICT-COPY-BLOCKS-ONLY-ITS-PATH
    ar A-REFUSED-DROPBOX-COPY-BLOCKS-ONLY-ITS-PATH ;
+
+\ ---- folder collisions the system refuses --------------------------
+
+\ RO-BESIDE-QUIET's root, quiet.txt's upload on the next page and two empty
+\ pages after it.
+: BESIDE-RO-NODE ( ^run -- )
+   {: x :}
+   x RUN-ARENA @ {: ar :}
+   s" quiet.txt" s" 01701" SIBLING$ s" node-quiet" ar LISTED-ALONE
+   s" node-due" ar EMPTY-PAGE
+   s" node-after" ar EMPTY-PAGE
+   x RO-BESIDE-QUIET ;
+
+\ A pass while ro/ is read-only syncs quiet.txt, blocks ro/node as refused,
+\ holds it and the one path beneath it, changes nothing in ro/ and logs
+\ lines lines.
+: NODE-HELD-IN-RO ( str ^run str n -- )
+   {: d:str x rec:str lines:n :}
+   x RUN-ARENA @ {: ar :}
+   d [: x rec RO-PASSED COMPLETE BLOCKED-IN 2 T= ;] ar LOGGED
+   10 STR:COUNT-CHAR lines T=
+   x s" quiet.txt" SIBLING$ s" 01701" ar REMOTE-FILE BASELINE-AT
+   x s" ro/node" ONE-REFUSED
+   x CONFLICTS-OF VEC:COUNT 0 T=
+   x s" ro/node" NO-BASELINE? TTRUE
+   x s" ro/node/inner.txt" NO-BASELINE? TTRUE
+   x s" ro" IN-ROOT s" node" NAMES-ARE ;
+
+\ Two such passes, lines lines logged by the first; the second tries
+\ nothing and asks Dropbox only for its listing.
+: NODE-WAITS ( str ^run str n -- )
+   {: d:str x rec:str lines:n :}
+   d x rec lines NODE-HELD-IN-RO
+   d x s" ro/node" REFUSED-SHOWN
+   d x rec 0 NODE-HELD-IN-RO
+   d x s" ro/node" REFUSED-SHOWN
+   TEST-DROPBOX:SEEN$
+   s" /2/files/list_folder /2/files/upload /2/files/list_folder/continue"
+   T$= ;
+
+\ The path in ro/ of node's copy, with origin o, of bytes b.
+: RO-NODE-COPY ( str str ^ARENA:arena -- str )
+   {: o:str b:str ar :}
+   s" ro/" o b s" " ar NODE-COPY ar JOIN-BYTES ;
+
+\ ro/node is a folder on both sides that holds inner.txt of bytes b, and
+\ copy v holds the bytes c; nothing is blocked or in conflict.
+: NODE-SETTLED ( ^run str str str -- )
+   {: x b:str v:str c:str :}
+   x s" ro/node" BASELINE-KIND$ s" directory" T$=
+   x s" ro/node" IN-ROOT s" inner.txt" NAMES-ARE
+   x s" ro/node/inner.txt" IN-ROOT b HOLDS-BYTES
+   x s" ro/node/inner.txt" BASELINE-KIND$ s" present" T$=
+   x v IN-ROOT c HOLDS-BYTES
+   x BLOCKS-OF VEC:COUNT 0 T=
+   x BLOCKED-OF VEC:COUNT 0 T=  x PENDING-OF VEC:COUNT 0 T=
+   x CONFLICTS-OF VEC:COUNT 0 T= ;
+
+: A-REFUSED-COLLISION-COPY-BLOCKS-ONLY-ITS-PATH ( ^ARENA:arena -- )
+   {: ar :}
+   s" a refused collision copy blocks only its path" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   s" ro/node" s" rev-node" DROPBOX-FILE$ ar SERVES
+   DROPBOX-FILE$ ar IDENTITY {: h:DROPBOX:hash :}
+   [: s" /ro" dup FOLDER-JSON+ COMMA+
+      s" /ro/node" dup s" rev-node" h FILE-JSON+ ;]
+   ar ENTRIES s" node-file" false PAGE
+   x BESIDE-RO-NODE
+   x s" ro/node" MKDIR-IN  x s" ro/node/inner.txt" INNER$ WRITE-IN
+   d x rec 2 NODE-WAITS
+   x s" ro/node/inner.txt" IN-ROOT INNER$ HOLDS-BYTES
+   x s" ro/node" REFUSED-DUE
+   x rec PASSED COMPLETE BLOCKED-IN 0 T=
+   x INNER$ s" Dropbox file" DROPBOX-FILE$ ar RO-NODE-COPY DROPBOX-FILE$
+   NODE-SETTLED
+   DOWNLOAD$ TEST-DROPBOX:CALLS 1 T=
+   d x STEP-GONE ;
+
+: A-REFUSED-RENAME-ASIDE-BLOCKS-ONLY-ITS-PATH ( ^ARENA:arena -- )
+   {: ar :}
+   s" a refused rename aside blocks only its path" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   s" ro/node/inner.txt" s" rev-inner" REMOTE$ ar SERVES
+   REMOTE$ ar IDENTITY {: h:DROPBOX:hash :}
+   [: s" /ro" dup FOLDER-JSON+ COMMA+ s" /ro/node" dup FOLDER-JSON+ COMMA+
+      s" /ro/node/inner.txt" dup s" rev-inner" h FILE-JSON+ ;]
+   ar ENTRIES s" node-folder" false PAGE
+   x BESIDE-RO-NODE
+   x s" ro/node" LOCAL-FILE$ WRITE-IN
+   d x rec 1 NODE-WAITS
+   x s" ro/node" IN-ROOT LOCAL-FILE$ HOLDS-BYTES
+   x s" ro/node" REFUSED-DUE
+   s" local file" LOCAL-FILE$ ar RO-NODE-COPY {: v:str :}
+   x rec PASSED OUTCOME-KIND$ s" fresh" T$=
+   x s" ro/node" IN-ROOT FS:EXISTS? TFALSE
+   x rec PASSED COMPLETE BLOCKED-IN 0 T=
+   x REMOTE$ v LOCAL-FILE$ NODE-SETTLED
+   x v BASELINE-KIND$ s" present" T$=
+   DELETE$ TEST-DROPBOX:CALLS 0 T=
+   d x STEP-GONE ;
+
+: REFUSED-COLLISIONS-CASES ( ^ARENA:arena -- )
+   {: ar :}
+   ar A-REFUSED-COLLISION-COPY-BLOCKS-ONLY-ITS-PATH
+   ar A-REFUSED-RENAME-ASIDE-BLOCKS-ONLY-ITS-PATH ;
 
 \ ---- the root and exclusions against the fake Dropbox ---------------
 
@@ -10810,6 +10947,7 @@ TYPED-VARIABLE STAND-IN-UPLOAD str
       ar DIRECTORY-COLLISION-CASES ar DIRECTORY-DELETION-CASES
       ar BUSY-FILE-CASES ar REFUSED-DOWNLOADS-CASES
       ar MOVED-ASIDE-CASES ar REFUSED-COPIES-CASES
+      ar REFUSED-COLLISIONS-CASES
       ar ROOT-AND-EXCLUSIONS-CASES ;]
    [: TEST-CLIENT:MAIN @ DROPBOX:CLOSE ;]
    finally ;

@@ -5196,8 +5196,8 @@ public
 
 public
 
-\ A new conflict's copies blocked: why, and retry-at, seconds since the
-\ epoch.
+\ A new conflict's copies, or a folder collision's file copy, blocked: why,
+\ and retry-at, seconds since the epoch.
 STRUCTURE conflict-block
    FIELD path MODEL:path
    FIELD reason MODEL:blockage
@@ -5264,8 +5264,8 @@ private
 
 public
 
-\ Records the new conflict at path blocked for why until at, seconds
-\ since the epoch, replacing any block at its canonical path.
+\ Records the new conflict or folder collision at path blocked for why until
+\ at, seconds since the epoch, replacing any block at its canonical path.
 : BLOCK-NEW-CONFLICT
    ( journal MODEL:path MODEL:blockage n ^ARENA:arena -- )
    {: j path why at ar :}
