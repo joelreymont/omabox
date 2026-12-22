@@ -7,6 +7,9 @@ StartLimitBurst=5
 [Service]
 Type=notify
 ExecStartPre=-/usr/bin/rm -f %t/omabox/status.json
+# btrfs then writes the journal's log in place: on a full disk a store to the
+# mapped journal.sqlite3-shm would otherwise kill the daemon.
+ExecStartPre=-/usr/bin/chattr -f +C %S/omabox
 ExecStart=%h/.local/bin/omaboxd
 ExecStopPost=-/bin/sh -c 'if [ "$$SERVICE_RESULT" = success ]; then exec /usr/bin/rm -f "%t/omabox/status.json"; fi'
 Restart=on-failure

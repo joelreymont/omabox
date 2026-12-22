@@ -5,6 +5,8 @@
 \ - status_diagnostics_redact_the_absolute_journal_path, over the lines
 \   JOURNAL and ATTENTION log, which name `[Omabox journal]`
 \ and its own:
+\ - STATUS-READS-WHILE-THE-DAEMON-WRITES: the last commit shows at once
+\   while another connection's open transaction has spilled its cache.
 \ - A-JOURNAL-BELOW-A-FILE-IS-UNINSPECTABLE: ENOTDIR from stat is
 \   E-INSPECT, its two lines logged, ENOTDIR left in FS:ERRNO.
 \ - ONLY-HELD-FOLDER-DELETIONS-SHOW: d-held shows; e-empty (empty on
@@ -276,6 +278,24 @@ variable CAUSE      \ FS:ERRNO as RENDER left it
    r OMITS
    d GONE ;
 
+\ Status reads the last commit at once while the daemon's connection holds
+\ a transaction open whose pages SQLite has begun to write to disk.
+: STATUS-READS-WHILE-THE-DAEMON-WRITES ( ^ARENA:arena -- )
+   {: ar :}
+   s" status reads while the daemon writes" T-LABEL
+   ar SCRATCH {: d:str :}
+   d s" journal.sqlite3" ar INSIDE {: p:str :}
+   p JOURNAL:OPEN {: j :}
+   j ar BIND
+   j ar BLOCKED-DOWNLOAD
+   p ar ATTENTION:RENDER {: before:str :}
+   before s" n-blocked.txt" STR:CONTAINS? TTRUE
+   j JOURNAL:SPILL
+   p ar ATTENTION:RENDER before T$=
+   j JOURNAL:UNSPILL
+   j JOURNAL:CLOSE
+   d GONE ;
+
 \ The bytes of the file at path.
 : SIZE ( str -- n ) FS:FILE-SIZE ;
 
@@ -502,6 +522,7 @@ variable CAUSE      \ FS:ERRNO as RENDER left it
 : CASES ( ^ARENA:arena -- )
    {: ar :}
    ar STATUS-SNAPSHOT-IS-SORTED-AND-OMITS-INTERNAL-VALUES
+   ar STATUS-READS-WHILE-THE-DAEMON-WRITES
    ar STATUS-NEVER-INITIALIZES-OR-MIGRATES-A-JOURNAL
    ar STATUS-DIAGNOSTICS-REDACT-THE-ABSOLUTE-JOURNAL-PATH
    ar A-JOURNAL-BELOW-A-FILE-IS-UNINSPECTABLE

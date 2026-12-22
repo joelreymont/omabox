@@ -1,6 +1,7 @@
 \ journal.f - package JOURNAL: the sync journal, a SQLite file at schema 15
 \ (rust src/journal.rs at schema 8), and the Dropbox account and local root
 \ it is bound to. OPEN makes the file 0600 without following a link,
+\ and SQLite's write-ahead log and its index beside it, -wal and -shm,
 \ creates schema 15 in a new one and migrates schema 8 to 14 to it, each
 \ in one transaction, from migrations/, whose texts this file lays in the
 \ program as it loads; any version but 0 and 8 to 15 is refused
@@ -23,8 +24,12 @@
 \ cause and thrown as E-JSON; a version-nine local observation is kept
 \ as unknown, and a version-nine hash cache row that does not convert is
 \ dropped.
-\ Each write to the file is one immediate transaction, and the remote
-\ cursor and inventory are read in one deferred one.
+\ Each write to the journal is one immediate transaction, and the remote
+\ cursor and inventory are read in one deferred one. Commits lie in the
+\ log until SQLite moves them into the file, at the latest when the last
+\ connection closes. While one is open, and after a process that ended
+\ without closing it, as a stopped daemon does, the file alone is not the
+\ journal: a copy or a removal takes the -wal file too.
 \ A local scan merges the walk, in path byte order, with the stored local
 \ inventory and hash cache, and stages in the connection's temporary
 \ tables only what differs: the rows that changed and the paths and
@@ -355,12 +360,18 @@ private
    code 0= if if exit then op path REGULAR exit then
    drop op path code FS:ERRNO FILE-FAILED ;
 
-: DELETE-MODE? ( SQLITE:statement -- bool SQLITE:statement )
-   SQLITE:STEP drop 0 SQLITE:COL-TEXT s" delete" STR:=CI swap ;
+: LOG-MODE? ( SQLITE:statement -- bool SQLITE:statement )
+   SQLITE:STEP drop 0 SQLITE:COL-TEXT s" wal" STR:=CI swap ;
 
 \ The daemon holds its connection for life, so the main database keeps
 \ 128 KiB of pages and the temporary one 64 KiB, not SQLite's 2 MB each;
 \ the OS page cache holds the rest.
+\ The main database commits to SQLite's write-ahead log, so a reader goes
+\ on while a transaction writes, spills its pages or commits; with FULL
+\ synchronization a commit is on disk when it returns.
+\ A large transaction's log is cut back to 4 MiB once SQLite has moved it
+\ into the file; only a close in order deletes it, and systemd's stop of
+\ the daemon makes none.
 \ The temporary database journals in memory, so a failed scan write
 \ rolls back, and does not zero freed pages, which would journal every
 \ page a pass's DELETE of its scan tables frees. temp.watches holds one
@@ -382,16 +393,38 @@ private
       CREATE INDEX IF NOT EXISTS temp.watches_stirred
          ON watches(path) WHERE mark = 1" SQLITE:EXEC
    c s" PRAGMA foreign_keys = ON" SQLITE:EXEC
-   c s" PRAGMA main.journal_mode = DELETE" [: DELETE-MODE? ;]
+   c s" PRAGMA main.journal_mode = WAL" [: LOG-MODE? ;]
    SQLITE:WITH-STATEMENT 0= if
-      s" set rollback journal mode" j >PATH
-      s" SQLite did not enable DELETE journal mode" INVALID
+      s" set write-ahead log mode" j >PATH
+      s" SQLite did not enable WAL journal mode" INVALID
    then
    c s" PRAGMA synchronous = FULL" SQLITE:EXEC
    c s" PRAGMA synchronous" QUERY-INT 2 <> if
       s" verify SQLite synchronization" j >PATH
       s" SQLite did not enable FULL synchronization" INVALID
-   then ;
+   then
+   c s" PRAGMA main.journal_size_limit = 4194304" SQLITE:EXEC ;
+
+\ The file at path set to 0600.
+: RESTRICT ( str -- )
+   {: path:str :}
+   [: path MODE-OWNER FS:CHMOD-MODE ;]
+   s" restrict journal permissions" path FILE-IO ;
+
+\ The name of a file SQLite keeps beside the one at a: a, then b.
+: BESIDE ( str str ^ARENA:arena -- str )
+   {: a:str b:str ar :}
+   ar a STR:LEN b STR:LEN + ARENA:ALLOC {: dst:^ u :}
+   a STR:DATA dst a STR:LEN BYTE-COPY
+   b STR:DATA dst a STR:LEN + b STR:LEN BYTE-COPY
+   dst u >str ;
+
+\ The log's two files, which a transaction leaves there, set to 0600:
+\ SQLite gives one it creates the journal's mode, and leaves one it finds.
+: RESTRICT-LOG ( str ^ARENA:arena -- )
+   {: path:str ar :}
+   path s" -wal" ar BESIDE RESTRICT
+   path s" -shm" ar BESIDE RESTRICT ;
 
 \ The indexes and version the step after migration 4 leaves on
 \ empty tables.
@@ -499,8 +532,7 @@ private
    {: j :}
    j >CONNECTION {: c :}
    BUSY-MS c SQLITE:BUSY-MS!
-   [: j >PATH MODE-OWNER FS:CHMOD-MODE ;]
-   s" restrict journal permissions" j >PATH FILE-IO
+   j >PATH RESTRICT
    c VERSION {: v :}
    v 0<> v 8 <> and v 9 <> and v 10 <> and v 11 <> and v 12 <> and
    v 13 <> and v 14 <> and v SCHEMA <> and if
@@ -581,7 +613,8 @@ private
 : READY ( journal -- )
    {: j :}
    j WRITABLE
-   j PRUNE-COMPLETED-WORK drop ;
+   j PRUNE-COMPLETED-WORK drop
+   j >PATH [: RESTRICT-LOG ;] ARENA:WITH ;
 
 : READABLE ( journal -- )
    {: j :}
@@ -599,7 +632,8 @@ public
    path OWNER-ONLY
    path SQLITE:OPEN path JOURNAL-MAKE [: READY ;] SET-UP ;
 
-\ The schema-15 journal at path, never created or changed. Its log lines
+\ The schema-15 journal at path, never created or changed; SQLite may
+\ make its log's files beside it, which stay, the log empty. Its log lines
 \ name it `[Omabox journal]`, as Rust's status redacts the path.
 : OPEN-READ ( str -- journal )
    {: path:str :}
@@ -1632,8 +1666,8 @@ private
 $2F constant SLASH
 -1 constant NO-KIND
 
-\ The most rows the stored stream reads, finishing a group, before it resets,
-\ so main stays read locked only that long; and a plan batch's most plans.
+\ The most rows the stored stream reads, finishing a group, before it resets;
+\ and a plan batch's most plans.
 512 constant BATCH-BOUND
 
 \ Binds a local observation's kind to ?2 and NULL content to ?4.
@@ -5038,8 +5072,7 @@ public
 \ Deletes the completed plans with these ids, their operations and
 \ their upload sessions, in one transaction, but each that a pending or
 \ unretained recovery record holds; a live plan, or one already gone, is
-\ left as it is. One transaction, as each commit syncs the disk several
-\ times under the lock that keeps readers out.
+\ left as it is. One transaction, as each commit syncs the disk.
 : FORGET-COMPLETED ( journal ^VEC:vector<plan-id> -- )
    {: j ids :}
    ids VEC:COUNT 0= if exit then

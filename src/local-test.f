@@ -1589,9 +1589,7 @@ variable RAISED-ERRNO
    {: j :}
    j s" root" ACTIVATE
    j s" root" NO-CUTOFF PUBLISH-STABLE
-   j JOURNAL:CHANGE-COUNTER {: before :}
-   j s" root" NO-CUTOFF PUBLISH-STABLE
-   j JOURNAL:CHANGE-COUNTER before T= ;
+   j [: j s" root" NO-CUTOFF PUBLISH-STABLE ;] JOURNAL:COMMITS? TFALSE ;
 
 : UNCHANGED-TREE-BESIDE-A-SAME-NAMED-DIRECTORY-REPUBLISHES-NOTHING
    ( -- )
@@ -1843,14 +1841,12 @@ FS:PATHZ-CAP BUFFER: MOVED-BUF
    JNL @ ROOT$ WATCHER @ AR @ SCAN-AND-PUBLISH ROOT-CHANGED? TFALSE ;
 
 \ The armed watch's rescan with nothing stirred lists no folder, so the
-\ stored rows stay and the journal's file is not written.
+\ stored rows stay and the journal is not written.
 : AN-UNCHANGED-TREE-RESCANS-WITHOUT-A-WRITE ( -- )
    s" an_unchanged_tree_rescans_without_a_write" T-LABEL
    s" a" MKDIR s" a/x" s" x1" WRITE
    PUBLISH
-   JNL @ JOURNAL:CHANGE-COUNTER {: before :}
-   PUBLISH
-   JNL @ JOURNAL:CHANGE-COUNTER before T=
+   JNL @ [: PUBLISH ;] JOURNAL:COMMITS? TFALSE
    INVENTORY s" a/x" SCANNED-CONTENT s" x1" IDENTITY T$= ;
 
 \ A write in a/b stirs a/b alone, which is listed beneath clean a.

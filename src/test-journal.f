@@ -1,14 +1,16 @@
 \ test-journal.f - JOURNAL's words for tests, never production: the Rust
 \ version's test-only words (rust src/journal.rs, #[cfg(test)]), a
 \ private comparison exported, readers and writers of the local scan,
-\ and a writer of the remote inventory.
+\ a transaction left open and a writer of the remote inventory.
 \ RECORD-RECOVERY-INTENT commits the recovery intent an older Omabox
 \ version recorded before a destructive operation, answering a
 \ recovery-write, COMPLETE-RECOVERY completes a recovery record,
 \ answering a recovery-completion, TOTAL-CHANGES answers the rows the
-\ journal's connection has changed since it opened, CHANGE-COUNTER
-\ answers SQLite's file change counter, LOCAL-RECORDS= answers whether
-\ two local inventories hold equal records in the same order,
+\ journal's connection has changed since it opened, COMMITS?
+\ answers whether a body writes to the journal, SPILL leaves a
+\ transaction open that has written more than SQLite caches and UNSPILL
+\ rolls it back, LOCAL-RECORDS= answers whether two local inventories
+\ hold equal records in the same order,
 \ LOCAL-HASH-CACHE answers the active root's hash cache,
 \ PUBLISH-LOCAL-SCAN publishes given observations and hashes as one
 \ scan, SCAN-COUNTS answers how many files a scan has still to hash
@@ -20,13 +22,9 @@
 \ every plan their batch readers read. Tests alone load this file;
 \ nothing in the program calls these words.
 \ STORAGE CLASS. CALLER-OWNED, as JOURNAL's: a record answered lies in the
-\ arena the caller passes. TASK-LOCAL: the bytes CHANGE-COUNTER reads,
-\ TASK:+USERS rows.
+\ arena the caller passes.
 
 require src/lib/arena.f
-require src/lib/be.f
-require src/lib/fs.f
-require src/lib/task.f
 require src/lib/adt/option.f
 require src/lib/sqlite.f
 require src/lib/vector.f
@@ -57,15 +55,28 @@ ENUM recovery-completion not-found already-completed completed ;ENUM
 
 private
 
-4 TASK:+USERS COUNTER-BYTES u8
+\ A number SQLite changes once another connection has committed a write.
+: DATA-VERSION ( SQLITE:connection -- n )
+   s" PRAGMA main.data_version" QUERY-INT ;
 
 public
 
-\ SQLite's file change counter, which every commit that writes the
-\ journal file increments.
-: CHANGE-COUNTER ( journal -- n )
-   >PATH 24 0 COUNTER-BYTES 4 FS:READ-AT
-   0 COUNTER-BYTES BE:U32@ ;
+\ Whether the body commits a write to the journal, as another connection
+\ sees it; the temporary database's writes are not the journal's.
+: COMMITS? ( journal [ -- ] -- bool )
+   {: j body :}
+   j >PATH SQLITE:OPEN-READ {: c :}
+   [: c DATA-VERSION body execute c DATA-VERSION <> ;]
+   [: c SQLITE:CLOSE ;] finally ;
+
+\ Begins a transaction that writes more pages than the connection caches,
+\ so SQLite has written some to disk, and leaves it open.
+: SPILL ( journal -- )
+   >CONNECTION s" BEGIN IMMEDIATE; CREATE TABLE spilled(bytes);
+      INSERT INTO spilled VALUES (zeroblob(1000000))" SQLITE:EXEC ;
+
+\ Rolls back the transaction SPILL left open.
+: UNSPILL ( journal -- ) >CONNECTION SQLITE:ROLLBACK-OPEN ;
 
 EXPORT LOCAL-RECORDS=
 

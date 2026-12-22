@@ -64,7 +64,7 @@
 \ inventories holding each observation they store, an excluded path
 \ among them, by
 \ path and by canonical path;
-\ and fifty-one tests of the Rust version's src/journal.rs and two of
+\ and fifty tests of the Rust version's src/journal.rs and two of
 \ its src/daemon.rs under their names, which
 \ build each decision the Rust ones ask the planner for as
 \ src/oracle/plan.tsv holds it. Habu opens no
@@ -90,12 +90,17 @@
 \ conflict or supersession and a new root's activation, removed by the
 \ prune that removes its operation, and kept by a completion that waits
 \ and by blocking and unblocking its plan.
+\ The journal kept in a write-ahead log with full synchronization, whose
+\ -wal and -shm files are the owner's alone, a log found shared included;
+\ a commit read back, by both opens, after its process was killed inside
+\ its next transaction, of which nothing stays.
 \ Each case removes its directory;
 \ a refusal's log line is captured in it, checked and removed.
 \ Run from the repository root: hb --load src/journal-test.f </dev/null
 require src/lib/error.f
 require src/lib/arena.f
 require src/lib/string.f
+require src/lib/span.f
 require src/lib/fmt.f
 require src/lib/test/assert.f
 require src/lib/test/stderr.f
@@ -103,6 +108,10 @@ require src/lib/fs.f
 require src/lib/fs-mutate.f
 require src/lib/fs-anchored.f
 require src/lib/fs-statx.f
+require src/lib/fd.f
+require src/lib/process.f
+require src/lib/process-fork.f
+require src/lib/task.f
 require src/lib/sqlite.f
 require src/lib/vector.f
 require src/lib/heap.f
@@ -1084,12 +1093,19 @@ variable SCANNED       \ query plan rows that scan the table
 
 \ ---- the Rust version's tests ------------------------------------
 
+\ The journal's file and its log's two each have the mode.
+: MODES= ( str n ^ARENA:arena -- )
+   {: p:str mode ar :}
+   p MODE-OF mode T=
+   p s" -wal" ar BESIDE MODE-OF mode T=
+   p s" -shm" ar BESIDE MODE-OF mode T= ;
+
 : WRITABLE-JOURNAL-CREATES-OWNER-ONLY-DATABASE ( ^ARENA:arena -- )
    {: ar :}
    s" writable_journal_creates_owner_only_database" T-LABEL
    ar JOURNAL-AT {: d:str p:str :}
    p OPEN {: j :}
-   p MODE-OF MODE-OWNER T=
+   p MODE-OWNER ar MODES=
    j CLOSE
    d GONE ;
 
@@ -1115,6 +1131,23 @@ variable SCANNED       \ query plan rows that scan the table
    j CLOSE
    d GONE ;
 
+\ The log's files a running journal keeps, then shared with every user as
+\ a copy restored from a backup may be.
+: WRITABLE-JOURNAL-RESTRICTS-AN-EXISTING-LOG ( ^ARENA:arena -- )
+   {: ar :}
+   s" writable journal restricts an existing log" T-LABEL
+   ar JOURNAL-AT {: d:str p:str :}
+   p OPEN {: j :}
+   p MODE-SHARED FS:CHMOD-MODE
+   p s" -wal" ar BESIDE MODE-SHARED FS:CHMOD-MODE
+   p s" -shm" ar BESIDE MODE-SHARED FS:CHMOD-MODE
+   p MODE-SHARED ar MODES=
+   p OPEN {: k :}
+   p MODE-OWNER ar MODES=
+   k CLOSE
+   j CLOSE
+   d GONE ;
+
 : BUSY-MS-OF ( journal -- n )
    >CONNECTION s" PRAGMA busy_timeout" QUERY-INT ;
 
@@ -1131,25 +1164,26 @@ variable SCANNED       \ query plan rows that scan the table
    d GONE ;
 
 \ The journal mode's name, exactly as SQLite reports it.
-: DELETE-ROW? ( SQLITE:statement -- bool SQLITE:statement )
-   SQLITE:STEP drop 0 SQLITE:COL-TEXT s" delete" STR:= swap ;
+: LOG-ROW? ( SQLITE:statement -- bool SQLITE:statement )
+   SQLITE:STEP drop 0 SQLITE:COL-TEXT s" wal" STR:= swap ;
 
 : MEMORY-ROW? ( SQLITE:statement -- bool SQLITE:statement )
    SQLITE:STEP drop 0 SQLITE:COL-TEXT s" memory" STR:= swap ;
 
-: WRITABLE-JOURNAL-USES-FULL-SYNCHRONOUS-ROLLBACK-MODE
+: WRITABLE-JOURNAL-USES-A-FULL-SYNCHRONOUS-WRITE-AHEAD-LOG
    ( ^ARENA:arena -- )
    {: ar :}
-   s" writable_journal_uses_full_synchronous_rollback_mode" T-LABEL
+   s" writable journal uses a full synchronous write-ahead log" T-LABEL
    ar JOURNAL-AT {: d:str p:str :}
    p OPEN {: j :}
    j >CONNECTION {: c :}
-   c s" PRAGMA journal_mode" [: DELETE-ROW? ;] SQLITE:WITH-STATEMENT
+   c s" PRAGMA journal_mode" [: LOG-ROW? ;] SQLITE:WITH-STATEMENT
    TTRUE
    c s" PRAGMA temp.journal_mode" [: MEMORY-ROW? ;] SQLITE:WITH-STATEMENT
    TTRUE
    c s" PRAGMA temp.secure_delete" QUERY-INT 0 T=
    c s" PRAGMA synchronous" QUERY-INT 2 T=
+   c s" PRAGMA main.journal_size_limit" QUERY-INT 4194304 T=
    j BUSY-MS-OF 5000 T=
    c s" PRAGMA foreign_keys" QUERY-INT 1 T=
    j CLOSE
@@ -2196,11 +2230,9 @@ variable SEEN          \ FS:ERRNO as OPEN's throw left it
    s" a.txt" s" a" 1 obs hashes ar SCAN+
    s" b.txt" s" b" 2 obs hashes ar SCAN+
    s" c.txt" s" c" 3 obs hashes ar SCAN+
-   j b obs hashes PUBLISH-LOCAL-SCAN TTRUE
+   j [: j b obs hashes PUBLISH-LOCAL-SCAN TTRUE ;] COMMITS? TTRUE
    j ROWS-NOTED
-   j CHANGE-COUNTER {: before :}
-   j b obs hashes PUBLISH-LOCAL-SCAN TTRUE
-   j CHANGE-COUNTER before T=
+   j [: j b obs hashes PUBLISH-LOCAL-SCAN TTRUE ;] COMMITS? TFALSE
    j OBSERVATIONS-MOVED 3 0 0 MOVED=  j HASHES-MOVED 3 0 0 MOVED=
    ar LOCALS {: next :}  ar HASHES {: next-hashes :}
    s" a.txt" s" a" 1 next next-hashes ar SCAN+
@@ -2861,12 +2893,13 @@ variable ROWS-SEEN       \ rows an EACH-SCAN-JOB body was given
    THE-JOURNAL @ CLOSE
    d GONE ;
 
-\ Another connection takes the journal at SUBJECT for writing, waiting
-\ for no lock, and lets it go.
-: EXCLUSIVE ( -- )
+\ Another connection moves the log of the journal at SUBJECT into its
+\ file and empties it, waiting for no lock: SQLite answers busy, 1, while
+\ a statement reads from the log.
+: LOG-EMPTIED ( -- )
    SUBJECT @ SQLITE:OPEN {: c :}
-   [: c s" BEGIN EXCLUSIVE; COMMIT" SQLITE:EXEC ;] [: c SQLITE:CLOSE ;]
-   finally ;
+   [: c s" PRAGMA main.wal_checkpoint(TRUNCATE)" QUERY-INT 0 T= ;]
+   [: c SQLITE:CLOSE ;] finally ;
 
 \ THE-JOURNAL's connection opens and ends a transaction of its own,
 \ which it cannot while one is open.
@@ -2894,18 +2927,18 @@ variable ROWS-SEEN       \ rows an EACH-SCAN-JOB body was given
    j b ar STORED-AB
    [: j [: THROWN-SCAN ;] WITH-SCAN ;] E-INVALID-STATE TTHROWSQ
    [: NONE-OPEN ;] d ar SILENT
-   [: EXCLUSIVE ;] d ar SILENT
+   [: LOG-EMPTIED ;] d ar SILENT
    j CLOSE
    d GONE ;
 
-\ The job's visit writes the scan, then another connection takes the
-\ journal.
+\ The job's visit writes the scan, then another connection empties the
+\ journal's log.
 : UNLOCKED-VISIT
    ( scan str MODEL:fingerprint MODEL:hash-record str ^ARENA:arena
      -- scan )
    {: p:str f h d:str ar :}
    h SCAN-HASH
-   [: EXCLUSIVE ;] d ar SILENT ;
+   [: LOG-EMPTIED ;] d ar SILENT ;
 
 \ The walk at "a" leaves the stream standing on "b" before the one
 \ job's visit.
@@ -4491,6 +4524,57 @@ variable CRAFT
    j path ABSENT-DECISION NOOP ar RECORD-NOOP NOOP-RECORDED? TTRUE
    j ar CONFLICTS VEC:COUNT 0 T=
    j CLOSE
+   d GONE ;
+
+
+\ ---- a killed process ---------------------------------------------
+
+1 BUFFER: SAID         \ the byte a child says it is done with
+
+\ Runs the body in a forked child, which waits after it to be killed.
+: IN-KILLED ( [ -- ] -- )
+   {: body :}
+   FD:PIPE {: r:fd w:fd :}
+   PROC-FORK:CHECKED {: child:pid :}
+   child PID>N 0= if
+      [: body execute w s" ." FD:WRITE-FULL 60000 >MS TASK:SLEEP ;] catch drop
+      s" " 1 die
+   then
+   w FS:CLOSE-DIR
+   r FD>N SAID 1 SPAN:MAKE read 1 T=
+   child PROCESS:SIGKILL PROCESS:KILL-RAW drop
+   child PROCESS:WAIT PROCESS:STATUS>RC RC>N 128 9 + T=
+   r FS:CLOSE-DIR ;
+
+\ The journal holds the one committed conflict and nothing of SPILL's.
+: ONLY-COMMITTED ( journal ^ARENA:arena -- )
+   {: j ar :}
+   j ar CONFLICTS VEC:COUNT 1 T=
+   j >CONNECTION {: c :}
+   c s" SELECT COUNT(*) FROM sqlite_master WHERE name = 'spilled'"
+   QUERY-INT 0 T=
+   c s" SELECT COUNT(*) FROM pragma_quick_check WHERE quick_check = 'ok'"
+   QUERY-INT 1 T= ;
+
+\ A conflict committed in the journal at p, then a transaction left open.
+: COMMITTED-THEN-SPILLED ( str ^ARENA:arena -- )
+   {: p:str ar :}
+   p OPEN {: j :}
+   j s" kept.txt" DISPLAY DIVERGENT ar RECORD-CONFLICT drop
+   j SPILL ;
+
+\ A process killed once its commit returned, inside its next transaction.
+: A-COMMIT-OUTLIVES-ITS-KILLED-PROCESS ( ^ARENA:arena -- )
+   {: ar :}
+   s" a commit outlives its killed process" T-LABEL
+   ar JOURNAL-AT {: d:str p:str :}
+   [: p ar COMMITTED-THEN-SPILLED ;] IN-KILLED
+   p OPEN-READ {: j :}
+   j ar ONLY-COMMITTED
+   j CLOSE
+   p OPEN {: k :}
+   k ar ONLY-COMMITTED
+   k CLOSE
    d GONE ;
 
 
@@ -6492,8 +6576,9 @@ TYPED-VARIABLE HELD-OPERATION operation-id
    ar WRITABLE-JOURNAL-CREATES-OWNER-ONLY-DATABASE
    ar READ-ONLY-JOURNAL-PRESERVES-EXISTING-PERMISSIONS
    ar WRITABLE-JOURNAL-RESTRICTS-EXISTING-DATABASE
+   ar WRITABLE-JOURNAL-RESTRICTS-AN-EXISTING-LOG
    ar EVERY-CONNECTION-WAITS-OUT-A-CONCURRENT-COMMIT
-   ar WRITABLE-JOURNAL-USES-FULL-SYNCHRONOUS-ROLLBACK-MODE
+   ar WRITABLE-JOURNAL-USES-A-FULL-SYNCHRONOUS-WRITE-AHEAD-LOG
    ar JOURNAL-CREATION-REPORTS-ITS-OWN-FILESYSTEM-FAILURE
    ar A-FULL-DISK-IS-ITS-OWN-CODE
    ar A-FAILED-OPEN-KEEPS-THE-HOST-ERRNO
@@ -6583,6 +6668,7 @@ TYPED-VARIABLE HELD-OPERATION operation-id
    ar SUPERSEDING-A-RACED-DIRECTORY-PLAN-NEVER-ADVANCES-ITS-BASELINE
    ar JOURNAL-CONFLICT-PRESERVES-EVERY-TYPED-SIDE-ACROSS-REOPEN
    ar JOURNAL-RETIRES-CONFLICT-DESCRIPTION-WHEN-THE-PATH-CONVERGES
+   ar A-COMMIT-OUTLIVES-ITS-KILLED-PROCESS
    ar ORACLE-JOURNAL-HOLDS-ITS-RECOVERIES
    ar JOURNAL-FINAL-OPERATION-RECORDS-ONLY-ITS-ACTUAL-RESULT
    ar A-FINISHED-OPERATION-ENTERS-DROPBOX-S-SIDE-BENEATH-A-HOLD

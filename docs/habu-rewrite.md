@@ -65,7 +65,15 @@ overflows or it refuses, and hourly.
   schemas 8 to 14 to it; refuses every other version. It keys local observations by
   canonical path, as the user chose on 2026-11-18, and holds baselines,
   observations and the hash cache in typed columns; the Rust version cannot
-  open it.
+  open it. It commits to SQLite's write-ahead log with full synchronization:
+  a commit syncs the disk, usually once, and is durable when it returns, and
+  `omabox status` reads while the daemon writes. The log is
+  `journal.sqlite3-wal`; a copy of the journal takes it too.
+  The unit marks the state folder so that btrfs writes the log's files in
+  place: on a full disk a store to the mapped `journal.sqlite3-shm` would
+  otherwise kill the process. This holds from Linux 6.17, and while no
+  snapshot shares the files. A log file made before the mark stays unmarked
+  until a writable opening closes in order.
 - **Values.** `MODEL` holds types, equality and JSON, no state. A display path
   and its Dropbox identity, `FOLD`'s answer, are `DEFTYPE`s over `str`; the
   hash, revision and cursor roles are `DROPBOX`'s. A value travels by value;
