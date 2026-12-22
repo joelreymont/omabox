@@ -100,6 +100,8 @@ ENUM probe empty occupied interrupted ;ENUM
 : METADATA      ( ^u8 n ^client -- reply )  \ path
                 \ an entry at another path: refused path-mismatch;
                 \ a file described incompletely: done, COMPLETE? tells
+: PREFETCH      ( rev n ^client -- bool )   \ the nth download from now
+                \ sends its request and reads nothing; false: not sent
 : DOWNLOAD      ( rev hash n ^client [ n n ^fetch -- ] -- reply )
                 \ rev, content hash, offset; the body: its offset, the
                 \ size, the fetch
@@ -177,6 +179,17 @@ STRUCTURE config
   `{".tag": "root", "root": "<id>"}`, on every call but the token calls. Every
   path is then relative to that namespace, which the journal binds. An empty
   root sends no header, which only linking needs before it knows the root.
+- **`PREFETCH`** sends the request for `rev:<rev>` from offset 0 and reads
+  nothing. The answer waits on one of eight connections kept for this, and
+  the `DOWNLOAD` of that rev from offset 0 reads it, with every check below;
+  a 401 there refreshes and resends as any call does, and a connection
+  Dropbox closed meanwhile answers retry 0. The caller names how many
+  downloads from now the rev's is, and asks in the order it downloads: the
+  connections are used in turn, so an answer nobody read is hung up by a later
+  `PREFETCH`, or by `REST` as the pass ends. It answers false, with nothing
+  sent, past the eighth download, for a rev longer than 64 bytes or with no
+  access token. A 429 ends the pass, the daemon waits as for any retry, and
+  the next pass asks ahead again.
 - **`DOWNLOAD`** fetches `rev:<rev>`, which is that exact revision, from
   `offset` with a Range header. It checks the answer's status, Content-Range
   and metadata, whose rev and content hash are the ones asked, before any byte
@@ -222,7 +235,9 @@ STRUCTURE config
     closes the transfer's connection with `HTTPC:CLOSE`, which allocates
     nothing, and the next call on that origin dials again. A failed check
     then answers `refused unverified`; any other code is rethrown. A throw
-    after the read that ended the transfer closes nothing.
+    after the read that ended the transfer closes nothing. The fetch is
+    allocated once the request is sent; if that fails, the connection's next
+    request or `REST` hangs up the transfer.
 - **`DELETE`** sends the rev as `parent_rev`. With an empty rev it deletes
   unconditionally, which sync uses only for a folder it has just seen empty.
 - **A mutation answers `refused unverified` for an answer it cannot
@@ -356,9 +371,10 @@ The sync code builds these from the words above:
 - **`json.f`:** a writer mode that escapes DEL and every non-ASCII character
   as `\uXXXX`. `Dropbox-API-Arg` is a header, and Dropbox requires those
   escapes in it.
-- **`net/httpc.f`:** an HTTP/1.1 client over TLS, one connection per
-  origin, deadlines for the whole exchange and for a stall, the answer read
-  in pieces, the head read in place, and no resend.
+- **`net/httpc.f`:** an HTTP/1.1 client over TLS, one connection to an
+  origin per record, of which a client holds one for each origin and eight
+  more for downloads asked for ahead, deadlines for the whole exchange and for
+  a stall, the answer read in pieces, the head read in place, and no resend.
 
 A call sets its deadlines with `HTTPC:DEADLINES!` (whole, stall): a JSON call
 60 s whole; a download or an upload 60 s per stall and nothing whole; a long

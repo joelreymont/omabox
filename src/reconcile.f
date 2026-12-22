@@ -1,8 +1,9 @@
 \ reconcile.f - package RECONCILE: one sync pass (rust src/reconcile.rs):
 \ list Dropbox, scan the root, plan each path, replay the pending plans
-\ and run their downloads, one at a time. A journal answer the pass
-\ refuses is logged once with the Rust version's text, naming the path,
-\ then thrown as E-INVALID-STATE.
+\ and run their downloads, asking Dropbox for the next ones ahead and
+\ reading and installing one at a time. A journal answer the pass refuses
+\ is logged once with the Rust version's text, naming the path, then
+\ thrown as E-INVALID-STATE.
 \ A listing's entries become inventory changes. A full listing's go to
 \ the journal's staging a batch at a time. A delta's are numbered in
 \ order: the last delete over a key is the largest number among the
@@ -2663,7 +2664,7 @@ ARENA TALLIES tally
    rep REPLAY-REPLAY--REPORT:COMPLETED-OPERATIONS @ t TALLY-COMPLETED +!
    rep ASKS-FRESH? if true t TALLY-FRESH ! then ;
 
-\ The step's download, one at a time; reason is why FETCH blocked it;
+\ The step's download, read one at a time; reason is why its fetch blocked;
 \ arena holds what one download allocates, reset when it ends.
 STRUCTURE download DERIVE addr
    FIELD run ^run
@@ -2679,8 +2680,9 @@ STRUCTURE download DERIVE addr
 ARENA DOWNLOADS download
 
 ENUM download-state DERIVE eq
-   queued staged blocked installed unrooted ;ENUM
+   asked queued staged blocked installed unrooted ;ENUM
 ENUM fetched staged blocked ;ENUM
+ENUM answered staged blocked lost ;ENUM
 ENUM root-check active changed ;ENUM
 
 : NEW-DOWNLOAD ( ^run fd n ^tally -- ^download )
@@ -2785,12 +2787,33 @@ ENUM root-check active changed ;ENUM
       some OF x BLOCKED-AS ENDOF
    ;MATCH ;
 
+\ What STAGE's answer comes to.
+: FETCHED-AS ( LOCAL:stage-outcome<n> n ^download -- fetched )
+   {: code:n x :}
+   code 0= if x STAGED-AS exit then
+   DROP-FETCH code x THROWN-AS ;
+
 \ Rust's run_download_job: the download staged, or why it blocks.
 : FETCH ( ^download -- fetched )
    {: x :}
+   x x LEASE STAGE x FETCHED-AS ;
+
+\ Whether code says the connection was lost before the whole answer came.
+: LOST? ( n ^download -- bool )
+   {: code:n x :}
+   code REPLAY:E-DROPBOX <> if false exit then
+   x DOWNLOAD-RUN @ RUN-LINK @ REPLAY-LINK:CLIENT @ DROPBOX:ANSWERED? 0= ;
+
+\ FETCH for a download asked for ahead, whose connection Dropbox may have
+\ closed while the answer waited.
+: FETCH-ASKED ( ^download -- answered )
+   {: x :}
    x x LEASE STAGE {: code:n :}
-   code 0= if x STAGED-AS exit then
-   DROP-FETCH code x THROWN-AS ;
+   code x LOST? if DROP-FETCH construct answered lost exit then
+   code x FETCHED-AS MATCH fetched
+      staged OF construct answered staged ENDOF
+      blocked OF construct answered blocked ENDOF
+   ;MATCH ;
 
 \ The download's plan as the journal holds it now: the step's earlier
 \ replay may have completed some of its operations.
@@ -2841,11 +2864,16 @@ ENUM root-check active changed ;ENUM
       construct root-check changed
    then ;
 
-\ One download, after formal/DownloadExecutor.tla: a staged download is
+\ One download, after formal/DownloadExecutor.tla: one asked for ahead
+\ whose answer is lost is asked for once more; a staged download is
 \ installed only while its root is still the active one; otherwise it
 \ stays staged and its plan pending. A blocked one is held; any other
 \ failure passes up.
 FSM:DEFINE DOWNLOAD-EXECUTOR ( ^download ) download-state fetched
+   IN asked  FETCH-ASKED ( answered )
+      staged   -  >staged
+      blocked  -  >blocked
+      lost     -  >queued
    IN queued  FETCH
       staged   -  >staged
       blocked  -  >blocked
@@ -2923,23 +2951,23 @@ ENUM replay-step
    s" pending download blocker has no matching local operation"
    INVALID ;
 
-\ Runs plan p's download d until it is installed, blocked or left
-\ staged by a changed root; answers its final state.
+\ Runs plan p's download d from the state start, asked or queued, until it
+\ is installed, blocked or left staged by a changed root; answers its
+\ final state.
 : EXECUTE-DOWNLOAD
-   ( ^download JOURNAL:plan-record download-operation
+   ( ^download JOURNAL:plan-record download-operation download-state
      -- download-state )
-   {: x p d :}
+   {: x p d start:download-state :}
    p x DOWNLOAD-PLAN ! d x DOWNLOAD-WANTED !
-   construct download-state queued
-   begin x swap DOWNLOAD-EXECUTOR-STEP until ;
+   start begin x swap DOWNLOAD-EXECUTOR-STEP until ;
 
 : UNROOTED? ( download-state -- bool )
    construct download-state unrooted DOWNLOAD-STATE-EQ ;
 
 : EXECUTE-AT
    ( ^download ^VEC:vector<JOURNAL:plan-record> ^VEC:vector<n>
-     MODEL:path -- download-state )
-   {: x pending by-path path :}
+     MODEL:path download-state -- download-state )
+   {: x pending by-path path start:download-state :}
    pending by-path path FIND-PATH-PLAN MATCH option
       none OF
          path s" pending download blocker has no matching plan" INVALID
@@ -2947,34 +2975,79 @@ ENUM replay-step
       some OF {: p :}
          p PENDING-DOWNLOAD MATCH option
             none OF path NO-LOCAL-OPERATION ENDOF
-            some OF {: d :} x p d EXECUTE-DOWNLOAD ENDOF
+            some OF {: d :} x p d start EXECUTE-DOWNLOAD ENDOF
          ;MATCH
       ENDOF
    ;MATCH ;
 
 \ The download of the pending plan at path, which a download-required
-\ entry names; answers its final state. by-path is PATH-ORDER's.
+\ entry names, from the state start; answers its final state. by-path is
+\ PATH-ORDER's.
 : RUN-DOWNLOAD
    ( ^download ^VEC:vector<JOURNAL:plan-record> ^VEC:vector<n>
-     MODEL:path -- download-state )
-   {: x pending by-path path :}
-   [: x pending by-path path EXECUTE-AT ;]
+     MODEL:path download-state -- download-state )
+   {: x pending by-path path start:download-state :}
+   [: x pending by-path path start EXECUTE-AT ;]
    [: x DOWNLOAD-ARENA @ ARENA:RESET ;] finally ;
 
+\ The rev the download at path wants, a string of its plan's; none when
+\ EXECUTE-AT will find no such download.
+: REV-AT
+   ( ^VEC:vector<JOURNAL:plan-record> ^VEC:vector<n> MODEL:path
+     -- option<DROPBOX:rev> )
+   FIND-PATH-PLAN MATCH option
+      none OF OPTION:NONE ENDOF
+      some OF PENDING-DOWNLOAD MATCH option
+         none OF OPTION:NONE ENDOF
+         some OF DOWNLOAD-OPERATION-UNMAKE {: id src :}
+            src MODEL-REMOTE:UNMAKE {: c v :} v OPTION:SOME
+         ENDOF
+      ;MATCH ENDOF
+   ;MATCH ;
+
+\ Whether there is a download at index at and the client asked for it, the
+\ one at index done having just ended.
+: ASKED-AHEAD?
+   ( n n ^download ^VEC:vector<JOURNAL:plan-record> ^VEC:vector<n>
+     ^VEC:vector<MODEL:path> -- bool )
+   {: at:n done:n x pending by-path paths :}
+   at paths VEC:COUNT >= if false exit then
+   pending by-path paths at VEC:AT @ REV-AT MATCH option
+      none OF false ENDOF
+      some OF
+         at done - x DOWNLOAD-RUN @ RUN-LINK @ REPLAY-LINK:CLIENT @
+         DROPBOX:PREFETCH
+      ENDOF
+   ;MATCH ;
+
+\ Once the download at index done ended, asks ahead for those after it, in
+\ order, from index next, the first not asked for, until the client asks
+\ for no more; the first then not asked for.
+: ASK-NEXT
+   ( n n ^download ^VEC:vector<JOURNAL:plan-record> ^VEC:vector<n>
+     ^VEC:vector<MODEL:path> -- n )
+   {: next:n done:n x pending by-path paths :}
+   next done 1+ max
+   begin dup done x pending by-path paths ASKED-AHEAD? while 1+ repeat ;
+
+: START-STATE ( bool -- download-state )
+   if construct download-state asked else construct download-state queued then ;
+
 \ The downloads in order, the root checked first and again before
-\ each install; false: the root changed, and no later download ran.
+\ each install; false: the root changed, and no later download ran. The
+\ first is asked for at its turn, so one download meets a dead network.
 : RUN-DOWNLOADS
    ( ^download ^VEC:vector<JOURNAL:plan-record> ^VEC:vector<n>
      ^VEC:vector<MODEL:path> -- bool )
    {: x pending by-path paths :}
    paths VEC:COUNT 0= if true exit then
    x DOWNLOAD-RUN @ ROOT-ACTIVE? 0= if false exit then
-   paths VEC:COUNT 0 ?do
-      x pending by-path paths i VEC:AT @ RUN-DOWNLOAD UNROOTED? if
-         false unloop exit
-      then
+   0 paths VEC:COUNT 0 ?do {: next:n :}
+      x pending by-path paths i VEC:AT @ i next < START-STATE RUN-DOWNLOAD
+      UNROOTED? if false unloop exit then
+      next i x pending by-path paths ASK-NEXT
    loop
-   true ;
+   drop true ;
 
 \ The pending plans' local replay with its blocks recorded.
 : LOCAL-REPORT
@@ -3034,7 +3107,7 @@ ENUM replay-step
       ENDOF
    ;MATCH ;
 
-\ Earlier passes' plans replayed locally, their downloads run one at a time,
+\ Earlier passes' plans replayed locally, their downloads run in order,
 \ then their Dropbox operations; excluded blocked plans are retired first.
 : REPLAY-STEP ( ^run -- replay-step )
    {: r :}

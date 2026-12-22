@@ -1,11 +1,13 @@
 \ dropbox.f - package DROPBOX: the Dropbox API v2 routes omabox calls, over
 \ HTTPC and json.f (docs/habu-dropbox.md).
-\ A client holds three HTTPC connections, one per origin (api, content,
-\ notify), each dialed at its first request and kept between calls while
-\ each answer allows, until REST closes api and content. Every request is a
-\ POST with `User-Agent: omabox/<version>` and its call shape's deadlines.
-\ A call reads its answer whole into a growing buffer, a download's body
-\ through READ-BODY; an answer's head stays on its connection until that
+\ A client holds an HTTPC connection to each origin (api, content, notify)
+\ and AHEAD-MAX more to content, on which PREFETCH asks for the next
+\ downloads, whose answers wait unread for their DOWNLOAD. Each is dialed at
+\ its first request and kept between calls while each answer allows, until
+\ REST closes all but notify's. Every request is a POST with
+\ `User-Agent: omabox/<version>` and its call shape's deadlines. A call
+\ reads its answer whole into a growing buffer, a download's body through
+\ READ-BODY; an answer's head stays on its connection until that
 \ connection's next request. No proxy is used: the proxy variables are
 \ ignored. A call is a POST to <api>/2/<route>; a client with no access
 \ token refreshes first, and any 401 refreshes and resends the call once,
@@ -149,6 +151,21 @@ private
 \ user logs in again.
 ENUM phase ready pending rejected ;ENUM
 
+\ The most downloads asked for ahead at once.
+8 constant AHEAD-MAX
+\ Room for a rev; one longer is not asked for ahead.
+64 constant REV-MAX
+
+\ A connection downloads are asked for ahead on: rev's first held bytes are
+\ the rev whose answer waits on it, held 0 when none does. next closes the
+\ connections into a ring, used in turn.
+STRUCTURE ahead DERIVE addr
+   FIELD conn HTTPC:conn
+   BUFFER rev REV-MAX
+   FIELD held n
+   FIELD next ^ahead
+;STRUCTURE
+
 public
 
 \ token, access and answer are BUF headers in the arena, body and line
@@ -160,8 +177,9 @@ public
 \ the Path-Root header line, empty for none.
 \ route names the request for the log; quiet marks the token route, whose
 \ body is never logged. api-conn, content-conn and notify-conn are the
-\ origins' connections, conn the connection of the last request PREPARE
-\ started, whose head HEADER$ reads, and out the body SEND writes. status
+\ origins' connections, ahead the ring's connection PREFETCH asks on next,
+\ conn the connection of the request made or answer read last, whose head
+\ HEADER$ reads, and out the body SEND writes. status
 \ is the answer's HTTP status, 0 when none arrived; failure the fault of
 \ the read that failed, none until one does. outer, leaf-name and leaf are
 \ an error body's tags; wait its retry_after in seconds, -1 for none;
@@ -178,6 +196,7 @@ STRUCTURE client OPAQUE DERIVE addr
    FIELD api-conn HTTPC:conn
    FIELD content-conn HTTPC:conn
    FIELD notify-conn HTTPC:conn
+   FIELD ahead ^ahead
    FIELD conn ^HTTPC:conn
    FIELD out SPAN:span<u8>
    FIELD key SPAN:span<u8>
@@ -223,6 +242,7 @@ STRUCTURE client OPAQUE DERIVE addr
 private
 
 ARENA CLIENTS client
+ARENA AHEADS ahead
 
 \ transport.rs JSON_REQUEST_SECONDS: one whole-call deadline.
 60000 constant DEADLINE
@@ -370,9 +390,26 @@ HEAP:ALLOCATOR VEC-ALLOC !
    cfg ar [: DROPBOX-CONFIG:NOTIFY ;] KEPT c CLIENT-NOTIFY ! ;
 
 
-\ The three connections, on the origins CONFIGURED kept.
+\ The ring of connections downloads are asked for ahead on.
+: AHEAD-RING ( ^client ^ARENA:arena -- )
+   {: c ar :}
+   ar AHEADS-NEW {: last :}
+   last AHEAD-MAX 1- 0 ?do ar AHEADS-NEW tuck AHEAD-NEXT ! loop
+   dup last AHEAD-NEXT ! c CLIENT-AHEAD ! ;
+
+
+\ Runs each on the ring's connections, the next to ask on first.
+: EACH-AHEAD ( ^client [ ^ahead -- ] -- )
+   {: c each :}
+   c CLIENT-AHEAD @
+   AHEAD-MAX 0 ?do dup each execute AHEAD-NEXT @ loop drop ;
+
+
+\ Every connection, on the origins CONFIGURED kept.
 : ORIGIN-CONNS ( ^client ^ARENA:arena -- )
    {: c ar :}
+   c ar AHEAD-RING
+   c [: AHEAD-CONN c CLIENT-CONTENT @ ar ORIGIN-CONN ;] EACH-AHEAD
    c CLIENT-API-CONN c CLIENT-API @ ar ORIGIN-CONN
    c CLIENT-CONTENT-CONN c CLIENT-CONTENT @ ar ORIGIN-CONN
    c CLIENT-NOTIFY-CONN c CLIENT-NOTIFY @ ar ORIGIN-CONN ;
@@ -454,16 +491,24 @@ HEAP:ALLOCATOR VEC-ALLOC !
    ;MATCH ;
 
 
-\ Sends the prepared request and its body, nothing received yet.
-: STARTED ( ^client -- ^HTTPC:conn )
+\ The last call's results cleared.
+: RESULTS-CLEAR ( ^client -- )
    {: c :}
    0 c CLIENT-STATUS ! OPTION:NONE c CLIENT-FAILURE !
    EMPTY c CLIENT-OUTER ! EMPTY c CLIENT-LEAF-NAME ! EMPTY c CLIENT-LEAF !
    c CLIENT-ANSWER @ BUF:CLEAR
-   s" body" str> SPAN:MAKE c CLIENT-HOLDS !
-   c CLIENT-CONN @ {: h :}
-   h c CLIENT-OUT @ SPAN:$ HTTPC:SEND
-   h ;
+   s" body" str> SPAN:MAKE c CLIENT-HOLDS ! ;
+
+
+\ Sends the prepared request and its body, its answer unread.
+: DISPATCHED ( ^client -- )
+   {: c :}
+   c CLIENT-CONN @ c CLIENT-OUT @ SPAN:$ HTTPC:SEND ;
+
+
+: STARTED ( ^client -- )
+   {: c :}
+   c RESULTS-CLEAR c DISPATCHED ;
 
 
 \ The one place a throw ends h's transfer: it is closed unless ended
@@ -476,13 +521,18 @@ HEAP:ALLOCATOR VEC-ALLOC !
    code throw ;
 
 
-\ Sends the prepared request and reads its answer whole, every read through
-\ NEXT-READ with w. Nothing after the read that ended the transfer throws,
-\ so a throw finds it in flight.
+\ Reads the answer of the request sent whole, every read through NEXT-READ
+\ with w. Nothing after the read that ended the transfer throws, so a throw
+\ finds it in flight.
+: READ-WHOLE ( option<fd> ^client -- )
+   {: w:option<fd> c :}
+   c CLIENT-CONN @ {: h :}
+   h [: begin w h c STEP until ;] [: false ;] READ-OUT ;
+
+
 : TRANSFER ( option<fd> ^client -- )
    {: w:option<fd> c :}
-   c STARTED {: h :}
-   h [: begin w h c STEP until ;] [: false ;] READ-OUT ;
+   c STARTED w c READ-WHOLE ;
 
 
 \ ---- reading headers
@@ -979,27 +1029,48 @@ public
 private
 
 
-\ A POST to /2/<route> on the origin's connection o; body sets the route's
-\ headers and body, and send exchanges the request and classifies its
-\ answer.
-: ATTEMPT ( ^client ^HTTPC:conn str [ ^HTTPC:conn ^client -- ] [ ^client -- verdict ] -- verdict )
-   {: c o r body send :}
+\ The route the log names.
+: ROUTED ( ^client str -- )
+   {: c r :}
    r str> SPAN:MAKE c CLIENT-ROUTE !
-   false c CLIENT-QUIET !
+   false c CLIENT-QUIET ! ;
+
+
+\ A POST to /2/<route> prepared on the origin's connection o; body sets the
+\ route's headers and body.
+: ADDRESSED ( ^client ^HTTPC:conn str [ ^HTTPC:conn ^client -- ] -- )
+   {: c o r body :}
+   c r ROUTED
    c LINE-CLEAR c s" /2/" LINE+ c r LINE+
    c o PREPARE {: h :}
    h c AUTHORIZE
-   h c body execute
-   c send execute ;
+   h c body execute ;
+
+
+\ ADDRESSED's request sent; read reads its answer and classifies it.
+: ATTEMPT ( ^client ^HTTPC:conn str [ ^HTTPC:conn ^client -- ] [ ^client -- verdict ] -- verdict )
+   {: c o r body read :}
+   c o r body ADDRESSED
+   c STARTED
+   c read execute ;
 
 
 : RESEND ( ^client ^HTTPC:conn str [ ^HTTPC:conn ^client -- ] [ ^client -- verdict ] -- reply )
-   {: c o r body send :}
+   {: c o r body read :}
    c REFRESH {: again:reply :}
    again DONE? 0= if again exit then
-   c o r body send ATTEMPT MATCH verdict
+   c o r body read ATTEMPT MATCH verdict
       answer OF ENDOF
       rejected OF c s" a refreshed token was refused" REJECTED ENDOF
+   ;MATCH ;
+
+
+\ The first answer's verdict; a rejected token refreshes and resends.
+: JUDGED ( verdict ^client ^HTTPC:conn str [ ^HTTPC:conn ^client -- ] [ ^client -- verdict ] -- reply )
+   {: c o r body read :}
+   MATCH verdict
+      answer OF ENDOF
+      rejected OF c o r body read RESEND ENDOF
    ;MATCH ;
 
 
@@ -1027,19 +1098,16 @@ private
 
 
 : CALL-AT ( ^client ^HTTPC:conn str [ ^HTTPC:conn ^client -- ] [ ^client -- verdict ] -- reply )
-   {: c o r body send :}
+   {: c o r body read :}
    c READY {: first:reply :}
    first DONE? 0= if first exit then
-   c o r body send ATTEMPT MATCH verdict
-      answer OF ENDOF
-      rejected OF c o r body send RESEND ENDOF
-   ;MATCH ;
+   c o r body read ATTEMPT c o r body read JUDGED ;
 
 
 \ The whole answer read and classified.
 : RECEIVED ( ^client -- verdict )
    {: c :}
-   OPTION:NONE c TRANSFER c CLASSIFY ;
+   OPTION:NONE c READ-WHOLE c CLASSIFY ;
 
 
 \ A POST to <api>/2/<route>; body sets the route's headers and body.
@@ -1713,10 +1781,10 @@ private
    begin f STEPPED until ;
 
 
-\ Sends the request and reads it through DOWNLOADING under READ-OUT.
+\ Reads the answer of the request sent through DOWNLOADING under READ-OUT.
 : RECEIVING ( ^fetch [ n n ^fetch -- ] -- )
    {: f body :}
-   f FETCH-CLIENT @ STARTED {: h :}
+   f FETCH-CLIENT @ CLIENT-CONN @ {: h :}
    h f FETCH-CONN !
    h [: f body DRIVEN ;] [: f FETCH-STEP @ FINAL? ;] READ-OUT ;
 
@@ -1783,8 +1851,9 @@ private
    f body unsat ARRIVED ;
 
 
-\ The fetch is made before the transfer starts and lives until the call
-\ answers, so nothing allocates in flight but what READ-OUT covers.
+\ The fetch lives until the call answers. A throw before READ-OUT covers the
+\ transfer leaves it in flight, for its connection's next SEND or REST to
+\ end.
 : FETCHED
    ( ^client rev hash n [ n n ^fetch -- ] [ ^fetch -- reply ] -- verdict )
    {: c v:rev h:hash at:n body unsat :}
@@ -1796,12 +1865,49 @@ private
    [: f body unsat SETTLED ;] [: f FETCHES-RELEASE ;] finally ;
 
 
-\ files/download from the offset; unsat answers a 416.
+\ The rev whose answer waits on a, empty for none.
+: HELD$ ( ^ahead -- str )
+   {: a :}
+   a AHEAD-REV SPAN:$ STR:DATA a AHEAD-HELD @ >str ;
+
+
+: REV! ( rev ^ahead -- )
+   {: v:rev a :}
+   v REV>STR a AHEAD-REV SPAN:COPY
+   v REV>STR STR:LEN a AHEAD-HELD ! ;
+
+
+\ Whether rev's answer waits; if so it is the answer to read next, the one
+\ asked for first when two do.
+: CLAIMED? ( rev ^client -- bool )
+   {: v:rev c :}
+   c CLIENT-AHEAD @
+   AHEAD-MAX 0 ?do {: a :}
+      a HELD$ v REV>STR STR:= if
+         0 a AHEAD-HELD !
+         a AHEAD-CONN c CLIENT-CONN !
+         c RESULTS-CLEAR true unloop exit
+      then
+      a AHEAD-NEXT @
+   loop drop false ;
+
+
+\ CALL-AT for a request already sent, whose answer CLAIMED? found.
+: ANSWER-AT ( ^client ^HTTPC:conn str [ ^HTTPC:conn ^client -- ] [ ^client -- verdict ] -- reply )
+   {: c o r body read :}
+   c r ROUTED
+   c read execute c o r body read JUDGED ;
+
+
+\ files/download from the offset, its answer the waiting one when it was
+\ asked for ahead; unsat answers a 416.
 : FROM
    ( rev hash n ^client [ n n ^fetch -- ] [ ^fetch -- reply ] -- reply )
    {: v:rev h:hash at:n c body unsat :}
    c c CLIENT-CONTENT-CONN s" files/download"
-   [: v REV>STR at ASKED ;] [: v h at body unsat FETCHED ;] CALL-AT ;
+   [: v REV>STR at ASKED ;] [: v h at body unsat FETCHED ;]
+   at 0= if v c CLAIMED? else false then
+   if ANSWER-AT else CALL-AT then ;
 
 
 \ files/download from offset 0.
@@ -1894,12 +2000,23 @@ public
    c ;
 
 
-\ Closes the api and content connections; the next call on either dials
-\ again. The long poll's stays.
+private
+
+\ The answer waiting on a, if any, dropped and its connection closed.
+: DROPPED ( ^ahead -- )
+   {: a :}
+   0 a AHEAD-HELD !
+   a AHEAD-CONN HTTPC:CLOSE ;
+
+public
+
+\ Closes every connection but the long poll's, dropping the answers that
+\ wait unread; the next call on each dials again.
 : REST ( ^client -- )
    {: c :}
    c CLIENT-API-CONN HTTPC:CLOSE
-   c CLIENT-CONTENT-CONN HTTPC:CLOSE ;
+   c CLIENT-CONTENT-CONN HTTPC:CLOSE
+   c [: DROPPED ;] EACH-AHEAD ;
 
 : CLOSE ( ^client -- )
    {: c :}
@@ -2238,6 +2355,41 @@ public
 
 
 \ ---- files/download
+
+private
+
+\ Whether a call would go out with the access token held, nothing to
+\ refresh or store first.
+: TOKENED? ( ^client -- bool )
+   {: c :}
+   c CLIENT-PHASE @ MATCH phase
+      ready OF c CLIENT-ACCESS @ BLEN 0<> ENDOF
+      pending OF false ENDOF
+      rejected OF false ENDOF
+   ;MATCH ;
+
+: MAY-ASK? ( rev n ^client -- bool )
+   {: v:rev n:n c :}
+   n AHEAD-MAX > if false exit then
+   v REV>STR STR:LEN REV-MAX > if false exit then
+   c TOKENED? ;
+
+public
+
+\ Sends the request for rev:<rev> from offset 0, the nth download from now,
+\ and reads nothing: the answer waits on its connection for that rev's
+\ DOWNLOAD, which reads it or answers its failure. False, and nothing sent,
+\ past AHEAD-MAX, for a rev longer than REV-MAX or with no access token. A
+\ caller asks in the order it downloads, so the answer the ring's next
+\ connection still holds is one a download that ended never read.
+: PREFETCH ( rev n ^client -- bool )
+   {: v:rev n:n c :}
+   v n c MAY-ASK? 0= if false exit then
+   c CLIENT-AHEAD @ {: a :}
+   a AHEAD-NEXT @ c CLIENT-AHEAD !
+   v a REV!
+   c a AHEAD-CONN s" files/download" [: v REV>STR 0 ASKED ;] ADDRESSED
+   c DISPATCHED true ;
 
 \ files/download of rev:<rev>, that exact revision, from the offset;
 \ body reads an answer that passed its checks through READ-BODY.

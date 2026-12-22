@@ -28,7 +28,9 @@
 \ last token request's Content-Type; and the last request's User-Agent.
 \ STORAGE CLASS. PROCESS-WIDE: one worker serves every request, so its handler
 \ alone writes the state while a test waits on its call, and the test sets it
-\ between calls; only RESUME-BODY sets it during one, and the
+\ between calls; only RESUME-BODY sets it during one, a client that asks
+\ ahead leaves calls behind until a later one on a new connection is
+\ answered, and the
 \ DURING-DOWNLOAD!, DURING-LISTING!, DURING-POLL! and AFTER-POLL! hooks run
 \ on the fake's task. A
 \ body stays in its buffer, as HTTP:BODY! borrows it, until the next
@@ -55,7 +57,7 @@ require src/dropbox.f
 package TEST-DROPBOX
 private
 
-8 constant SLOTS
+12 constant SLOTS
 128 constant PATH-CAP
 1024 constant TEXT-CAP
 128 constant NAME-CAP
@@ -934,6 +936,10 @@ TYPED-VARIABLE PARTED bool
 TYPED-VARIABLE BREAKING bool
 TYPED-VARIABLE HOLDING bool
 TYPED-VARIABLE PAUSING bool
+TYPED-VARIABLE KEEPING bool
+\ The kept download's connection and its bytes' slot.
+TYPED-VARIABLE KEPT-ON TCP4:connection
+variable KEPT-SLOT
 \ Set by the test's task while the worker reads it, so atomic.
 variable RESUMING
 create REV-SEEN NAME-CAP allot
@@ -1130,7 +1136,7 @@ TYPED-VARIABLE DURING [ -- ]
 
 
 public
-\ The bytes a cut, held or paused download sends of its body first.
+\ The bytes a cut, held, paused or kept download sends of its body first.
 10 constant PART
 private
 
@@ -1232,6 +1238,14 @@ private
    conn TCP4:CLOSE CLOSED ;
 
 
+\ CUT-SENT, its connection left for SEND-KEPT.
+: KEPT-OPEN ( HTTP:request n n n -- )
+   {: q:HTTP:request i:n k:n from:n :}
+   false KEEPING !
+   k KEPT-SLOT !
+   q i k from CUT-SENT KEPT-ON ! ;
+
+
 \ Runs the DURING-DOWNLOAD! hook, cleared first, so once.
 : HOOKED ( -- ) DURING @ ['] NO-HOOK DURING ! execute ;
 
@@ -1251,6 +1265,7 @@ private
    BREAKING @ if q i k from BROKEN exit then
    HOLDING @ if q i k from HELD-OPEN exit then
    PAUSING @ if q i k from PAUSED exit then
+   KEEPING @ if q i k from KEPT-OPEN exit then
    a i k from FILE-SENT ;
 
 
@@ -1554,7 +1569,7 @@ $2100000 constant UPLOAD-CAP
    0 MISHASHED-U ! false MISSIZED ! 0 MISFILED-U !
    false SHORTED ! false LENGTHENED ! false EMPTIED ! false WHOLED !
    false PARTED ! false BREAKING ! false LOSING ! 0 CUTS !
-   false HOLDING ! false PAUSING ! 0 RESUMING atomic!
+   false HOLDING ! false PAUSING ! 0 RESUMING atomic! false KEEPING !
    false TOKEN-CUTTING ! false REVOKED ! false DENIED ! false GARBLING !
    ['] NO-HOOK DURING !
    SLOTS 0 ?do 0 i CONTENT-SKIPS ! loop
@@ -1748,6 +1763,14 @@ $2100000 constant UPLOAD-CAP
 : PAUSE-BODY ( -- ) 0 RESUMING atomic! true PAUSING ! ;
 \ The paused download's server sends the rest of its body.
 : RESUME-BODY ( -- ) 1 RESUMING atomic! ;
+\ The next download, asked from 0, sends PART bytes of its body and keeps
+\ its connection, while other calls are answered, until SEND-KEPT.
+: KEEP-BODY ( -- ) true KEEPING ! ;
+\ The rest of the kept download's body, then a close; for a hook.
+: SEND-KEPT ( -- )
+   KEPT-ON @ {: conn:TCP4:connection :}
+   conn KEPT-SLOT @ PART CONTENT-FROM TCP4:WRITE CLOSED
+   conn TCP4:CLOSE CLOSED ;
 \ The next download runs the quotation once, on the fake's task, once it
 \ is admitted and before it answers.
 : DURING-DOWNLOAD! ( [ -- ] -- ) DURING ! ;

@@ -184,6 +184,24 @@
 \ - retry_error_stays_when_no_install_completes, Omabox's own: a
 \   download whose destination is written as it arrives completes
 \   nothing, so the retry's error stays in status.json
+\ Downloads asked for ahead, each step ended by REST as the daemon ends a
+\ pass:
+\ - DOWNLOADS-ASKED-AHEAD-INSTALL-IN-PLAN-ORDER: ten files, the last two of
+\   one rev, the second's body kept back until the ninth is asked for: the
+\   first alone is installed then, and each ends with its own bytes from
+\   one request.
+\ - AN-ANSWER-LOST-WHILE-IT-WAITED-IS-ASKED-FOR-ONCE-MORE, in the same step
+\ - A-RATE-LIMIT-ENDS-ITS-STEP-AND-THE-NEXT-ASKS-AHEAD: a third download
+\   answered 429 ends the step with its wait, the two before it installed
+\   and the answers after it dropped; the next step asks for the other four
+\   again, ahead, and installs them.
+\ - ANSWERS-LEFT-UNREAD-LEAVE-NOTHING: a step ended at its second download
+\   leaves no file, stage, slot or block for those asked for after it, and
+\   the next step asks for each again and installs it, the third too, whose
+\   unread answer was a 500.
+\ - A-RESUMED-AND-A-REFUSED-DOWNLOAD-SPARE-THOSE-ASKED-FOR: a download
+\   that resumes and one Dropbox refuses leave the rest their own bytes,
+\   and only the refused one is blocked.
 \ The pass against the fake Dropbox, Rust's test of the same name:
 \ - one_reconciliation_pass_synchronizes_files_in_both_directions, with
 \   replayed 2 and blocked 0 as its download installs in the pass, no
@@ -4065,6 +4083,169 @@ TYPED-VARIABLE RACED-INSTALL str
    x s" raced.txt" IN-ROOT WRITTEN$ HOLDS-BYTES
    d x STEP-GONE ;
 
+10 constant AHEAD-FILES
+AHEAD-FILES TYPED-BUFFER AHEAD-PATH str
+AHEAD-FILES TYPED-BUFFER AHEAD-REV$ str
+AHEAD-FILES TYPED-BUFFER AHEAD-BODY str
+
+\ The downloads asked for since AHEAD-KEPT, which of them frees the kept
+\ body, and the files installed then; the fake's task counts them.
+variable ARRIVALS
+variable RELEASE-AT
+variable AHEAD-FOUND
+
+: AHEAD-HERE ( -- n )
+   0 AHEAD-FILES 0 ?do i AHEAD-PATH @ FS:EXISTS? if 1+ then loop ;
+
+\ On the fake's task, as each download is asked for: the second's body is
+\ kept back until RELEASE-AT's is.
+: AHEAD-ARRIVED ( -- )
+   1 ARRIVALS +!
+   ARRIVALS @ 2 = if TEST-DROPBOX:KEEP-BODY then
+   ARRIVALS @ RELEASE-AT @ = if
+      AHEAD-HERE AHEAD-FOUND ! TEST-DROPBOX:SEND-KEPT exit
+   then
+   [: RECURSE ;] TEST-DROPBOX:DURING-DOWNLOAD! ;
+
+\ The second download from now waits for the nth to be asked for.
+: AHEAD-KEPT ( n -- )
+   RELEASE-AT ! 0 ARRIVALS ! -1 AHEAD-FOUND !
+   [: AHEAD-ARRIVED ;] TEST-DROPBOX:DURING-DOWNLOAD! ;
+
+\ File k, served at rev-ahead-<v>, whose bytes name v, and its pending
+\ plan; v is k but for a file that shares its rev.
+: AHEAD-PLANNED ( ^run n n -- )
+   {: x k:n v:n :}
+   x RUN-ARENA @ {: ar :}
+   SB-RESET s" ahead-" SB-APPEND k FMT:SB-INT s" .txt" SB-APPEND
+   SB$ ar ARENA:COPY {: p:str :}
+   s" rev-ahead-" v ar NUMBERED {: r:str :}
+   s" bytes of the file at rev " v ar NUMBERED {: b:str :}
+   x p IN-ROOT k AHEAD-PATH ! r k AHEAD-REV$ ! b k AHEAD-BODY !
+   p r b ar SERVES
+   b r ar REMOTE-FILE {: rem :}
+   x p rem INSTALLING drop ;
+
+\ A case's run over n such files. Its client rested, so each download asked
+\ for ahead dials and the fake takes them in the order asked.
+: AHEAD-RUN ( n ^ARENA:arena -- str ^run )
+   {: n:n ar :}
+   TEST-DROPBOX:RESET
+   TEST-CLIENT:MAIN @ DROPBOX:REST
+   ar STEP-RUN {: d:str x :}
+   n 0 ?do x i i AHEAD-PLANNED loop
+   d x ;
+
+\ A step ended as the daemon ends a pass. The account call dials after the
+\ downloads did, so once it answers the fake has none left.
+: RESTED-STEP ( ^run -- )
+   {: x :}
+   [: x STEPPED ;]
+   [: TEST-CLIENT:MAIN @ DROPBOX:REST TEST-CLIENT:ACCOUNTED ;] finally ;
+
+\ The step ends at a download Dropbox answered w, with the wait ms.
+: RESTED-AT ( ^run str n -- )
+   {: x w:str ms:n :}
+   [: x RESTED-STEP ;] REPLAY:E-DROPBOX TTHROWSQ
+   x RUN-LINK @ REPLAY-LINK:REPLY @ REPLY$ ms T= w T$= ;
+
+\ The first n files hold their bytes; the rest up to m are absent.
+: AHEAD-INSTALLED ( n n -- )
+   {: n:n m:n :}
+   n 0 ?do i AHEAD-PATH @ i AHEAD-BODY @ HOLDS-BYTES loop
+   m n ?do i AHEAD-PATH @ FS:EXISTS? TFALSE loop ;
+
+\ The downloads the fake saw since it saw n.
+: ASKED-SINCE ( n -- n ) DOWNLOAD$ TEST-DROPBOX:CALLS swap - ;
+
+\ File k's next download is answered st, with a header, empty for none.
+: AHEAD-ANSWERED ( n n str str -- )
+   {: k:n st:n h:str v:str :}
+   DOWNLOAD$ k AHEAD-REV$ @ st h v s" {}" TEST-DROPBOX:ARG-SCRIPT! ;
+
+: DOWNLOADS-ASKED-AHEAD-INSTALL-IN-PLAN-ORDER ( ^ARENA:arena -- )
+   {: ar :}
+   s" DOWNLOADS-ASKED-AHEAD-INSTALL-IN-PLAN-ORDER" T-LABEL
+   AHEAD-FILES 1- ar AHEAD-RUN {: d:str x :}
+   x AHEAD-FILES 1- AHEAD-FILES 2 - AHEAD-PLANNED
+   9 AHEAD-KEPT
+   x RESTED-STEP
+   AHEAD-FOUND @ 1 T=
+   AHEAD-FILES AHEAD-FILES AHEAD-INSTALLED
+   0 ASKED-SINCE AHEAD-FILES T=
+   d x STEP-GONE ;
+
+: AN-ANSWER-LOST-WHILE-IT-WAITED-IS-ASKED-FOR-ONCE-MORE ( ^ARENA:arena -- )
+   {: ar :}
+   s" AN-ANSWER-LOST-WHILE-IT-WAITED-IS-ASKED-FOR-ONCE-MORE" T-LABEL
+   4 ar AHEAD-RUN {: d:str x :}
+   [: TEST-DROPBOX:CUT ;] TEST-DROPBOX:DURING-DOWNLOAD!
+   x RESTED-STEP
+   4 4 AHEAD-INSTALLED
+   0 ASKED-SINCE 5 T=
+   d x STEP-GONE ;
+
+: A-RATE-LIMIT-ENDS-ITS-STEP-AND-THE-NEXT-ASKS-AHEAD ( ^ARENA:arena -- )
+   {: ar :}
+   s" A-RATE-LIMIT-ENDS-ITS-STEP-AND-THE-NEXT-ASKS-AHEAD" T-LABEL
+   6 ar AHEAD-RUN {: d:str x :}
+   2 429 s" Retry-After" s" 7" AHEAD-ANSWERED
+   x s" retry" 7000 RESTED-AT
+   2 6 AHEAD-INSTALLED
+   0 ASKED-SINCE 6 T=
+   4 AHEAD-KEPT
+   x RESTED-STEP
+   AHEAD-FOUND @ 3 T=
+   6 6 AHEAD-INSTALLED
+   6 ASKED-SINCE 4 T=
+   d x STEP-GONE ;
+
+: ANSWERS-LEFT-UNREAD-LEAVE-NOTHING ( ^ARENA:arena -- )
+   {: ar :}
+   s" ANSWERS-LEFT-UNREAD-LEAVE-NOTHING" T-LABEL
+   5 ar AHEAD-RUN {: d:str x :}
+   1 500 s" " s" " AHEAD-ANSWERED
+   2 500 s" " s" " AHEAD-ANSWERED
+   x s" retry" 0 RESTED-AT
+   0 ASKED-SINCE 5 T=
+   1 5 AHEAD-INSTALLED
+   x ROOT$ READ-BUF READ-CAP FS-LIST:NAMES {: u:n :}
+   READ-BUF u >str s" ahead-0.txt" T$=
+   x HELD-SLOT-PATH drop
+   x PENDING-OF VEC:COUNT 4 T=
+   x BLOCKED-OF VEC:COUNT 0 T=
+   x RESTED-STEP
+   5 5 AHEAD-INSTALLED
+   5 ASKED-SINCE 4 T=
+   d x STEP-GONE ;
+
+\ a.bin resumes from its slot, so its answer from 0 is never read and a
+\ later download is asked for on its connection; Dropbox refuses file 3.
+: A-RESUMED-AND-A-REFUSED-DOWNLOAD-SPARE-THOSE-ASKED-FOR ( ^ARENA:arena -- )
+   {: ar :}
+   s" A-RESUMED-AND-A-REFUSED-DOWNLOAD-SPARE-THOSE-ASKED-FOR" T-LABEL
+   TEST-CLIENT:FILL-XS
+   1 ar AHEAD-RUN {: d:str x :}
+   x HELD-PLAN {: p c:DROPBOX:hash :}
+   x p UNBLOCKED
+   AHEAD-FILES 1 ?do x i i AHEAD-PLANNED loop
+   DOWNLOAD$ 3 AHEAD-REV$ @ 409 s" " s" "
+   S\" {\qerror_summary\q:\qpath/not_found/\q,\qerror\q:{\q.tag\q:\qpath\q,\qpath\q:{\q.tag\q:\qnot_found\q}}}"
+   TEST-DROPBOX:ARG-SCRIPT!
+   x RESTED-STEP
+   x s" a.bin" IN-ROOT c TEST-CLIENT:CHECKPOINT HELD$ str> nip + ar
+   HOLDS-CONTENT
+   AHEAD-FILES 0 ?do
+      i 3 = if i AHEAD-PATH @ FS:EXISTS? TFALSE
+      else i AHEAD-PATH @ i AHEAD-BODY @ HOLDS-BYTES then
+   loop
+   x PENDING-OF VEC:COUNT 0 T=
+   x BLOCKED-OF {: held :}
+   held VEC:COUNT 1 T=
+   held 0 VEC:AT @ HELD-FOR$ s" download-unavailable 409" T$=
+   0 ASKED-SINCE AHEAD-FILES 2 + T=
+   d x STEP-GONE ;
+
 : STEP-CASES ( ^ARENA:arena -- )
    {: ar :}
    ar WORKER-VERIFICATION-MISMATCH-DURABLY-BLOCKS-ITS-PLAN
@@ -4075,7 +4256,12 @@ TYPED-VARIABLE RACED-INSTALL str
    ar ROOT-SWAP-AFTER-REPLAY-VALIDATION-NEVER-TOUCHES-THE-REPLACEMENT
    ar LATER-PLANNED-DOWNLOAD-DOES-NOT-RECLAIM-AN-ACTIVE-SLOT
    ar LEGACY-PRESERVATION-BEFORE-A-DOWNLOAD-REPLAYS-ONCE
-   ar RETRY-ERROR-STAYS-WHEN-NO-INSTALL-COMPLETES ;
+   ar RETRY-ERROR-STAYS-WHEN-NO-INSTALL-COMPLETES
+   ar DOWNLOADS-ASKED-AHEAD-INSTALL-IN-PLAN-ORDER
+   ar AN-ANSWER-LOST-WHILE-IT-WAITED-IS-ASKED-FOR-ONCE-MORE
+   ar A-RATE-LIMIT-ENDS-ITS-STEP-AND-THE-NEXT-ASKS-AHEAD
+   ar ANSWERS-LEFT-UNREAD-LEAVE-NOTHING
+   ar A-RESUMED-AND-A-REFUSED-DOWNLOAD-SPARE-THOSE-ASKED-FOR ;
 
 \ ---- the pass against the fake Dropbox -----------------------------
 

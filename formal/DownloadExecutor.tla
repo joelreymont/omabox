@@ -5,12 +5,15 @@ EXTENDS FiniteSets, Naturals, TLC
 CONSTANTS Paths, Workers, Slots
 
 ASSUME /\ Cardinality(Paths) = 3
-       /\ Cardinality(Workers) = 2
+       /\ Cardinality(Workers) = 3
        /\ Cardinality(Slots) = 2
 
+\* A worker is a connection to Dropbox: it carries one request, and holds
+\* its answer until that is read or dropped. A download is asked at its
+\* turn (Queued, then Active) or asked ahead (Asked, then Reading).
 NoPath == "NoPath"
 JobStates == {
-    "Pending", "Queued", "Active", "Staged",
+    "Pending", "Asked", "Reading", "Queued", "Active", "Staged",
     "Installed", "Failed", "Blocked", "Cancelled", "Completed"
 }
 PlanStates == {"Pending", "Blocked", "Completed"}
@@ -41,10 +44,40 @@ Queue(path) ==
     /\ UNCHANGED <<plan, workerPath, slotPath, cancelled, failure, running,
         rootActive, unrooted>>
 
+Reads(path) == job[path] \in {"Reading", "Active"}
+
+NoneRead == \A path \in Paths: ~Reads(path)
+
+\* The request goes out ahead of the download's turn. Its answer rests
+\* unread on the connection, with no slot and nothing in the journal.
+Ask(path, worker) ==
+    /\ running
+    /\ ~cancelled
+    /\ plan[path] = "Pending"
+    /\ job[path] = "Pending"
+    /\ workerPath[worker] = NoPath
+    /\ job' = [job EXCEPT ![path] = "Asked"]
+    /\ workerPath' = [workerPath EXCEPT ![worker] = path]
+    /\ UNCHANGED <<plan, slotPath, cancelled, failure, running, rootActive,
+        unrooted>>
+
+\* At the download's turn its slot is leased and its answer read.
+Take(path, slot) ==
+    /\ running
+    /\ ~cancelled
+    /\ job[path] = "Asked"
+    /\ NoneRead
+    /\ slotPath[slot] = NoPath
+    /\ job' = [job EXCEPT ![path] = "Reading"]
+    /\ slotPath' = [slotPath EXCEPT ![slot] = path]
+    /\ UNCHANGED <<plan, workerPath, cancelled, failure, running, rootActive,
+        unrooted>>
+
 Start(path, worker, slot) ==
     /\ running
     /\ ~cancelled
     /\ job[path] = "Queued"
+    /\ NoneRead
     /\ workerPath[worker] = NoPath
     /\ slotPath[slot] = NoPath
     /\ job' = [job EXCEPT ![path] = "Active"]
@@ -58,16 +91,33 @@ Release(path) ==
     /\ slotPath' = [slot \in Slots |->
         IF slotPath[slot] = path THEN NoPath ELSE slotPath[slot]]
 
+\* The connection was gone before it answered. The download is asked once
+\* more, at its turn; a connection lost then fails the pass.
+Lose(path) ==
+    /\ running
+    /\ job[path] = "Reading"
+    /\ job' = [job EXCEPT ![path] = "Queued"]
+    /\ Release(path)
+    /\ UNCHANGED <<plan, cancelled, failure, running, rootActive, unrooted>>
+
+\* The pass ended before the download's turn, or its answer is not needed.
+Drop(path) ==
+    /\ running
+    /\ job[path] = "Asked"
+    /\ job' = [job EXCEPT ![path] = "Pending"]
+    /\ Release(path)
+    /\ UNCHANGED <<plan, cancelled, failure, running, rootActive, unrooted>>
+
 FinishSuccess(path) ==
     /\ running
-    /\ job[path] = "Active"
+    /\ Reads(path)
     /\ job' = [job EXCEPT ![path] = "Staged"]
     /\ Release(path)
     /\ UNCHANGED <<plan, cancelled, failure, running, rootActive, unrooted>>
 
 FinishFailure(path) ==
     /\ running
-    /\ job[path] = "Active"
+    /\ Reads(path)
     /\ job' = [job EXCEPT ![path] = "Failed"]
     /\ Release(path)
     /\ cancelled' = TRUE
@@ -80,7 +130,7 @@ FinishFailure(path) ==
 \* Blocking at install time is modeled by the replay lane.
 FinishPermanent(path) ==
     /\ running
-    /\ job[path] = "Active"
+    /\ Reads(path)
     /\ job' = [job EXCEPT ![path] = "Blocked"]
     /\ plan' = [plan EXCEPT ![path] = "Blocked"]
     /\ Release(path)
@@ -139,7 +189,8 @@ ReportFailure ==
     /\ running
     /\ cancelled
     /\ failure
-    /\ \A path \in Paths: job[path] \notin {"Queued", "Active"}
+    /\ \A path \in Paths:
+        job[path] \notin {"Asked", "Reading", "Queued", "Active"}
     /\ job' = [path \in Paths |->
         IF job[path] \in {"Failed", "Cancelled"} THEN "Pending" ELSE job[path]]
     /\ cancelled' = FALSE
@@ -149,7 +200,8 @@ ReportFailure ==
 Crash ==
     /\ running
     /\ job' = [path \in Paths |->
-        IF job[path] \in {"Queued", "Active", "Failed", "Blocked", "Cancelled"}
+        IF job[path] \in {"Asked", "Reading", "Queued", "Active", "Failed",
+            "Blocked", "Cancelled"}
         THEN "Pending"
         ELSE job[path]]
     /\ workerPath' = [worker \in Workers |-> NoPath]
@@ -176,6 +228,7 @@ Restart ==
 \* scheduler, the journal, a failure passed up, a crash and the user act
 \* outside them.
 Run(path) ==
+    \/ Lose(path)
     \/ FinishSuccess(path)
     \/ FinishPermanent(path)
     \/ Install(path)
@@ -186,6 +239,9 @@ Next ==
     \/ \E path \in Paths: Queue(path)
     \/ \E path \in Paths, worker \in Workers, slot \in Slots:
         Start(path, worker, slot)
+    \/ \E path \in Paths, worker \in Workers: Ask(path, worker)
+    \/ \E path \in Paths, slot \in Slots: Take(path, slot)
+    \/ \E path \in Paths: Drop(path)
     \/ \E path \in Paths: FinishFailure(path)
     \/ \E path \in Paths: Unblock(path)
     \/ \E path \in Paths: CancelQueued(path)
@@ -214,19 +270,19 @@ UniqueAssignments ==
     /\ \A path \in Paths:
         Cardinality({slot \in Slots: slotPath[slot] = path}) <= 1
 
-ActiveAssignments ==
-    /\ \A path \in Paths:
-        (job[path] = "Active")
+ConnectionAssignments ==
+    \A path \in Paths:
+        (job[path] = "Asked" \/ Reads(path))
         <=> Cardinality({worker \in Workers: workerPath[worker] = path}) = 1
-    /\ \A path \in Paths:
-        (job[path] = "Active")
+
+\* Only a download being read holds a slot; one asked ahead holds none.
+SlotAssignments ==
+    \A path \in Paths:
+        Reads(path)
         <=> Cardinality({slot \in Slots: slotPath[slot] = path}) = 1
 
-BoundedConcurrency ==
-    /\ Cardinality({path \in Paths: job[path] = "Active"})
-        <= Cardinality(Workers)
-    /\ Cardinality({path \in Paths: job[path] = "Active"})
-        <= Cardinality(Slots)
+\* However many are asked ahead, one transfer is read at a time.
+OneRead == Cardinality({path \in Paths: Reads(path)}) <= 1
 
 PlansAuthorizeWork ==
     \A path \in Paths:
@@ -254,12 +310,31 @@ PermanentFailureIsolated ==
                 /\ job'[other] = job[other]
                 /\ plan'[other] = plan[other]
 
-\* No worker ever picks up a path whose plan is blocked. Not the executor's
+\* No connection ever asks for a path whose plan is blocked. Not the executor's
 \* own retry, and not the queue after a crash has reset the job: only the
 \* reconciler's Unblock returns the plan to pending first.
 BlockedNotRetried ==
     \A path \in Paths:
-        plan[path] = "Blocked" => job'[path] \notin {"Queued", "Active"}
+        plan[path] = "Blocked"
+        => job'[path] \notin {"Asked", "Reading", "Queued", "Active"}
+
+\* Until its pass ends, a download taken up only moves on: one asked ahead
+\* is read once, and one whose answer was lost is asked once more.
+LossAskedOnce ==
+    running' =>
+        \A path \in Paths:
+            /\ job[path] = "Reading" => job'[path] \notin {"Pending", "Asked"}
+            /\ job[path] = "Queued"
+                => job'[path] \notin {"Pending", "Asked", "Reading"}
+            /\ job[path] = "Active"
+                => job'[path] \notin {"Pending", "Asked", "Reading", "Queued"}
+
+\* A crash leaves each path asked ahead pending, so the next pass asks for
+\* it again.
+AskedAgainAfterCrash ==
+    \A path \in Paths:
+        (job[path] \in {"Asked", "Reading"} /\ ~running')
+        => (job'[path] = "Pending" /\ plan'[path] = "Pending")
 
 \* A crash resets the job but never the block. Only a step that stops the
 \* daemon leaves running false, so this constrains exactly the crash.
@@ -286,6 +361,10 @@ StagedWorkIsPreserved == [][StagedStable]_vars
 PermanentFailureSparesSiblings == [][PermanentFailureIsolated]_vars
 
 BlockedWorkIsNotRetried == [][BlockedNotRetried]_vars
+
+LostAnswersAreAskedOnce == [][LossAskedOnce]_vars
+
+CrashedAsksArePending == [][AskedAgainAfterCrash]_vars
 
 BlockedPlansOutliveCrashes == [][BlockOutlivesCrash]_vars
 

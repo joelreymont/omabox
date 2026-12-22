@@ -82,9 +82,13 @@ overflows or it refuses, and hourly.
 - **`STATUS`** keeps one transfer, as one task syncs. Tasks are threads, so
   one `TASK:FACILITY` guards the snapshot the sync task and the heartbeat
   share.
-- **One task does the sync.** Downloads and hashing run one at a time, and a
-  staged download installs at once. The Rust daemon's four download workers
-  and parallel hashing come back only for a measured need.
+- **One task does the sync.** Downloads are read, hashed and installed one at
+  a time, in plan order. Most of a small file's second is Dropbox's time to
+  answer, so `RECONCILE` asks for the next eight downloads ahead through
+  `DROPBOX:PREFETCH`, and their answers wait on connections of their own.
+  A 429 ends the pass, the daemon waits as for any retry, and the next pass
+  asks ahead again. The Rust daemon's four download workers and parallel
+  hashing come back only for a measured need.
 - **Memory.** A pass holds no inventory. It walks the known paths a key at a
   time and keeps only what is not a no-op, records its plans in batches and
   reads them back a batch at a time. Each path's decision, each download and
@@ -96,7 +100,7 @@ overflows or it refuses, and hourly.
   denies it and why. One word, `REPLAY:DOWNLOAD-BLOCKAGE`, classifies every
   Dropbox answer that fails a download. One table maps each code and
   `DROPBOX:reply` to a disposition and status text.
-- **Machines.** `RECONCILE:PASS`, its listing and its one download, a
+- **Machines.** `RECONCILE:PASS`, its listing and each download, a
   `REPLAY` operation, `DAEMON:RUN`, `SERVICE`'s drive and `DROPBOX`'s
   download and upload session are `fsm.f` tables. Of the `formal/` models,
   `SyncPass` describes the pass's table, `InventoryPublication` the

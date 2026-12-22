@@ -23,13 +23,19 @@ every completion the pass asks for, and that the baseline advances only with
 the final operation's completion after an apply confirmed its effect.
 `MutationLifecycle` models what an apply does.
 
-`DownloadExecutor` checks the bounded worker queue around that lifecycle. It
+`DownloadExecutor` checks the downloads of a pass around that lifecycle, over
+a bounded set of connections. A download is asked for at its turn, or ahead of
+it while another is read: its answer then rests unread on its connection,
+holding no slot. However many are asked ahead, one transfer is read at a time.
+An answer lost before it is read blocks nothing, and its download is asked for
+once more, at its turn; a crash leaves every path asked ahead pending. It
 covers slot exclusivity, failure cancellation, preservation of successful
 stages, crash recovery, retry, installation, and journal completion. It also
 covers the durable per-path block that schema 6 records: a rejected download
 blocks its own plan without cancelling the batch or touching a sibling, no
-worker picks the path up while that plan is blocked, and the block outlives a
-crash, so only the reconciler returning the plan to pending queues it again.
+connection asks for the path while that plan is blocked, and the block outlives
+a crash, so only the reconciler returning the plan to pending has it asked for
+again.
 A staged download installs only while the configured root is still the
 journal's active one; under any other root it stays staged and its plan
 pending. `Unroot` is the executor's root check leaving it so, for a later pass
