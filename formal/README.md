@@ -9,8 +9,12 @@ until then.
 
 `MutationLifecycle` checks replacement and deletion across journal recording,
 verified staging, same-directory displacement, user races, crashes, replay, and
-baseline completion. It verifies that changed user content is never mutated,
-only verified bytes are installed, and no displacement guard survives a
+baseline completion. A replacement that stopped between its renames has its
+file put back before its download can block the plan; a change the system
+refuses blocks the plan, a delete's too, only while an entry is at the name. A
+blocked plan waits until it is due or retired. It verifies that changed user
+content is never mutated, only verified bytes are installed, a blocked plan's
+file is at its name when the scan reads it, and no displacement guard survives a
 completed operation.
 
 `LocalLifecycle` checks one pending plan's local replay, whose steps are

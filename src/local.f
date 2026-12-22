@@ -4927,10 +4927,25 @@ private
       precondition-changed OF INSTALL-CHANGED ENDOF
    ;MATCH ;
 
+\ A replacement that ended half made: its file goes back from its guard to
+\ its name, unless an entry is there. Until then a scan reads the file as
+\ deleted here, so it goes back before anything can block the plan. A
+\ guard not holding c goes back too: it is an edit made as it was moved.
+: PUT-BACK ( install DROPBOX:hash -- )
+   {: x:install c:DROPBOX:hash :}
+   x INSTALL-UNMAKE {: dir dp sn sp tn t src want w ar :}
+   t c ar GUARD-NAME {: g:str :}
+   s" put back half-replaced file" {: o:str :}
+   dir g dir tn FS:TRY-RENAME-NEW-AT if dir t o SYNC-DIRECTORY exit then
+   FS:ERRNO {: e:n :}
+   e FS:ENOENT = e FS:EEXIST = or if exit then
+   dir g o t IO-FAILURE-AT ;
+
 \ Replaces x's target, which held c, with the verified stage.
 : INSTALL-REPLACEMENT ( install DROPBOX:hash -- install-outcome )
    {: x:install c:DROPBOX:hash :}
    c s" install replacement" REQUIRE-CONTENT-HASH
+   x c PUT-BACK
    x [: c REPLACE-WITH-STAGE ;] WITH-STAGE ;
 
 : INSTALL-IN-PARENT ( install option<DROPBOX:hash> -- install-outcome )

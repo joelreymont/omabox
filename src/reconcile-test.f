@@ -304,6 +304,15 @@
 \ - A-DELETE-REFUSED-HALF-MADE-ENDS-THE-PASS: a delete that ended with
 \   its file moved to its guard, ro/ then read-only and Dropbox holding
 \   the file again, throws E-IO and deletes nothing on Dropbox.
+\ A replacement that ended with its file at its guard and its stage lost:
+\ one pass puts the file back, leaves no guard and no plan, and deletes
+\ nothing on Dropbox:
+\ - A-REFUSED-DOWNLOAD-LEAVES-A-HALF-REPLACED-FILE-IN-PLACE: Dropbox holds
+\   the file's own bytes again at a new rev, the edit's download answered
+\   409.
+\ - AN-EDIT-MOVED-ASIDE-IS-KEPT-WITH-DROPBOXS: the guard holds an edit made
+\   as the file was moved, which stays at the name; a conflict copy is made
+\   of it and of Dropbox's edit.
 \ Edits and directories against the fake Dropbox, Rust's tests of the
 \ same names, each download installed in its pass and no account
 \ request:
@@ -6697,6 +6706,89 @@ $140 constant NO-WRITES
    ar A-ROOT-THAT-REFUSES-EVERY-DELETE-ENDS-THE-PASS
    ar A-DELETE-REFUSED-HALF-MADE-ENDS-THE-PASS ;
 
+\ ---- a replacement that ended half made ----------------------------
+
+\ The edit no pass can download.
+: LOST-EDIT$ ( -- str ) s" an edit no pass can download" ;
+
+: RESTRICTED$ ( -- str )
+   S\" {\qerror_summary\q:\qpath/restricted_content/...\q,\qerror\q:{\q.tag\q:\qpath\q,\qpath\q:{\q.tag\q:\qrestricted_content\q}}}" ;
+
+\ The name LOCAL moves ro/f.txt, holding RO-BYTES$, to before it renames
+\ the download over it.
+: REPLACED-GUARD$ ( -- str )
+   s" ro/.omabox-displaced-8f463abe78a7dda479f425cb8938cc2b242cb878bb4824a7bb47a3106bc73a30" ;
+
+\ Dropbox holds b at ro/f.txt, rev v, and lists it with ro/, cursor k.
+: LISTED-IN-RO ( str str str ^ARENA:arena -- )
+   {: v:str b:str k:str ar :}
+   s" ro/f.txt" v b ar SERVES
+   b ar IDENTITY {: h:DROPBOX:hash :}
+   [: s" /ro" s" /ro" FOLDER-JSON+ COMMA+
+      s" /ro/f.txt" s" /ro/f.txt" v h FILE-JSON+ ;]
+   ar ENTRIES k false PAGE ;
+
+\ ro/f.txt's replacement by rem is pending, its stage gone; the baseline is
+\ RO-BYTES$, and the file is at its guard, holding b.
+: HALF-REPLACED ( ^run str MODEL:remote ^ARENA:arena -- )
+   {: x b:str rem ar :}
+   x s" ro" MKDIR-IN
+   x REPLACED-GUARD$ b WRITE-IN
+   x s" ro" SEED-DIRECTORY-BASELINE
+   x s" ro/f.txt" RO-BYTES$ s" rev-kept" ar REMOTE-FILE SEED-BASELINE
+   x s" ro/f.txt" rem RO-BYTES$ ar IDENTITY REPLACING drop ;
+
+: A-REFUSED-DOWNLOAD-LEAVES-A-HALF-REPLACED-FILE-IN-PLACE
+   ( ^ARENA:arena -- )
+   {: ar :}
+   s" a refused download leaves a half-replaced file in place" T-LABEL
+   TEST-DROPBOX:RESET
+   s" rev-again" RO-BYTES$ s" ro-reverted" ar LISTED-IN-RO
+   DOWNLOAD$ s" rev-edit" 409 s" " s" " RESTRICTED$
+   TEST-DROPBOX:ARG-SCRIPT!
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x RO-BYTES$ LOST-EDIT$ s" rev-edit" ar REMOTE-FILE ar HALF-REPLACED
+   x rec PASSED COMPLETE ERRORS-IN 0 T=
+   DOWNLOAD$ TEST-DROPBOX:CALLS 1 T=
+   DELETE$ TEST-DROPBOX:CALLS 0 T=
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 0 T=
+   x PENDING-OF VEC:COUNT 0 T=
+   x BLOCKED-OF VEC:COUNT 0 T=
+   x s" ro" IN-ROOT s" f.txt" NAMES-ARE
+   x s" ro/f.txt" IN-ROOT RO-BYTES$ HOLDS-BYTES
+   x s" ro/f.txt" RO-BYTES$ s" rev-again" ar REMOTE-FILE BASELINE-AT
+   d x STEP-GONE ;
+
+: AN-EDIT-MOVED-ASIDE-IS-KEPT-WITH-DROPBOXS ( ^ARENA:arena -- )
+   {: ar :}
+   s" an edit moved aside is kept with Dropbox's" T-LABEL
+   TEST-DROPBOX:RESET
+   s" rev-edit" DIVERGED-REMOTE$ s" ro-edited" ar LISTED-IN-RO
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x DIVERGED-LOCAL$ DIVERGED-REMOTE$ s" rev-edit" ar REMOTE-FILE
+   ar HALF-REPLACED
+   x rec PASSED COMPLETE {: r :}
+   r ERRORS-IN 0 T=
+   r COPY-CONFLICTS 1 T=
+   DELETE$ TEST-DROPBOX:CALLS 0 T=
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 0 T=
+   x PENDING-OF VEC:COUNT 0 T=
+   x BLOCKED-OF VEC:COUNT 0 T=
+   x REPLACED-GUARD$ IN-ROOT FS:EXISTS? TFALSE
+   x s" ro/f.txt" IN-ROOT DIVERGED-LOCAL$ HOLDS-BYTES
+   x s" ro/f.txt" LOCAL-CONFLICT--SIDE:LOCAL DIVERGED-LOCAL$ COPY-IN-ROOT
+   DIVERGED-LOCAL$ HOLDS-BYTES
+   x s" ro/f.txt" LOCAL-CONFLICT--SIDE:REMOTE DIVERGED-REMOTE$ COPY-IN-ROOT
+   DIVERGED-REMOTE$ HOLDS-BYTES
+   d x STEP-GONE ;
+
+: HALF-REPLACED-CASES ( ^ARENA:arena -- )
+   {: ar :}
+   ar A-REFUSED-DOWNLOAD-LEAVES-A-HALF-REPLACED-FILE-IN-PLACE
+   ar AN-EDIT-MOVED-ASIDE-IS-KEPT-WITH-DROPBOXS ;
+
 \ ---- edits and directories against the fake Dropbox ---------------
 
 : REMOTE-EDIT$ ( -- str ) s" later Dropbox edit" ;
@@ -9986,6 +10078,7 @@ TYPED-VARIABLE STAND-IN-UPLOAD str
    [: ar REFRESH-CASES ar STEP-CASES ar PASS-CASES
       ar STALE-CASES ar DOWNLOAD-BLOCKS-CASES ar UPLOADS-CASES
       ar CONFLICTS-CASES ar RESTRICTED-CASES ar REFUSED-DELETES-CASES
+      ar HALF-REPLACED-CASES
       ar EDITS-AND-DIRECTORIES-CASES ar CASE-COLLISION-PASS-CASES
       ar DIRECTORY-COLLISION-CASES ar DIRECTORY-DELETION-CASES
       ar BUSY-FILE-CASES ar ROOT-AND-EXCLUSIONS-CASES ;]
