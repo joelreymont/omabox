@@ -104,16 +104,20 @@ overflows or it refuses, and hourly.
   memory does not grow with the tree.
 - **Failures.** A path's failure becomes its plan's block at the call that
   meets it; a transport, journal or root failure ends the pass. A plan's
-  local delete, new folder or install that the system refuses for its path
-  (no permission, an immutable entry, a name too long, a mount in use or
-  read-only below the root) blocks that plan as `local-rejected`, a sync error
-  tried again as any block is, once `LOCAL` has logged the refusal, with the
-  directory that denies it where permission was denied.
+  local delete, new folder, download or install that the system refuses for
+  its path (no permission, an immutable entry, a name too long, a mount in use
+  or read-only below the root) blocks that plan as `local-rejected`, a sync
+  error tried again as any block is, once `LOCAL` has logged the refusal, with
+  the directory that denies it where permission was denied.
   Such a refusal ends the pass when the root itself takes no changes, and when
   a delete or replacement no longer finds its file where the plan has it: it
   may have stopped with the file moved aside, which a scan would read as
-  deleted here. A download's stage, a conflict copy and a rename of a case
-  variant or to a copy name still end the pass when the system refuses them.
+  deleted here. A download is refused before anything is fetched for it:
+  `LOCAL:INSTALL-DOWNLOAD-AT` answers that one is required only when the
+  path's folder takes a new file; a folder that turns read-only during the
+  fetch ends that pass, and the next blocks the path. A conflict copy and a
+  rename of a case variant or to a copy name still end the pass when the
+  system refuses them.
   One word, `REPLAY:DOWNLOAD-BLOCKAGE`, classifies every
   Dropbox answer that fails a download. One table maps each code and
   `DROPBOX:reply` to a disposition and status text.

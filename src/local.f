@@ -60,6 +60,7 @@ require src/lib/log.f
 require src/lib/fmt.f
 require src/lib/adt/option.f
 require src/lib/fs.f
+require src/lib/os-file.f
 require src/lib/fs-mutate.f
 require src/lib/fs-anchored.f
 require src/lib/fs-statx.f
@@ -4748,6 +4749,22 @@ private
    INSTALL-UNMAKE {: dir dp sn sp tn t src want w ar :}
    dir sn sp src want ar INSPECT-DOWNLOAD-STAGE ;
 
+PROCESS-SYMBOLS
+FUNCTION: FACCESSAT faccessat ( n ^u8 n n -- i32 ) ;FUNCTION
+
+\ access's W_OK with X_OK, what changing a directory's names takes.
+3 constant CHANGE-OK
+create HERE-Z $2E c, 0 c,
+
+\ Throws, before anything is fetched, when the system refuses new names in
+\ x's parent. It asks for permission alone: a full disk, or a file system
+\ without unnamed files, is the fetch's to meet.
+: TAKES-STAGE ( install -- )
+   INSTALL-UNMAKE {: dir dp sn sp tn t src want w ar :}
+   dir FD>N HERE-Z CHANGE-OK 0 FACCESSAT 0= if exit then
+   OS-FILE:ERRNO FS:CAUSE!
+   dir s" " s" create download stage" sp IO-FAILURE-AT ;
+
 \ Runs q on x's verified stage, closing it after; with none, or other
 \ bytes at the stage's name, the install answers that.
 : WITH-STAGE
@@ -4755,7 +4772,7 @@ private
      -- install-outcome )
    {: x:install q :}
    x INSPECT-INSTALL-STAGE MATCH download-stage
-      missing OF DOWNLOAD-REQUIRED ENDOF
+      missing OF x TAKES-STAGE DOWNLOAD-REQUIRED ENDOF
       verified OF {: s:verified-download-stage :}
          s VERIFIED-DOWNLOAD-STAGE-UNMAKE
          {: f:fd print:MODEL:fingerprint :}
@@ -4976,6 +4993,8 @@ public
 \ Renames the verified stage of want over target t below the root fd,
 \ whose path is r, only while t holds expected, or is absent when
 \ expected is none; a target that changed is kept, never overwritten.
+\ A missing folder on the way to t is made; t's folder refusing a new file
+\ throws before the install answers that a download is required.
 \ With expected none, E-UNSUPPORTED or E-UNREADABLE is about t's own
 \ name; a replacement's guard or local conflict name can throw them too.
 : INSTALL-DOWNLOAD-AT
@@ -4984,19 +5003,17 @@ public
    {: root:fd r:str t:str want:DROPBOX:hash
       expected:option<DROPBOX:hash> ar:^ARENA:arena :}
    want s" install download" REQUIRE-CONTENT-HASH
-   root t false OPEN-PARENT MATCH option
-      none OF DOWNLOAD-REQUIRED ENDOF
-      some OF PARENT-DIR-UNMAKE {: f:fd name:str rel:str :}
-         [: f name rel r t t want true ar INSTALL-OF
-            expected INSTALL-IN-PARENT ;]
-         [: f DISCARD ;] finally
-      ENDOF
-   ;MATCH ;
+   root t OPEN-TARGET-PARENT PARENT-DIR-UNMAKE
+   {: f:fd name:str rel:str :}
+   [: f name rel r t t want true ar INSTALL-OF
+      expected INSTALL-IN-PARENT ;]
+   [: f DISCARD ;] finally ;
 
 \ Renames the verified stage of want staged for src, t itself or a
 \ sibling, to t below the root fd, whose path is r, never over an entry.
 \ A stage staged for a path in another directory is not beside t, so the
 \ install answers that a download is required.
+\ t's folder refusing new names throws before that.
 \ t ends unmarked, and read-only unless writable is true.
 \ t holding want already is installed, src's stage beside it removed;
 \ other bytes at t or at the stage's name are kept.

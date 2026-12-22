@@ -39,7 +39,8 @@
 \ a read-only copy beside it, never over a file, released and sealed
 \ after an install interrupted after its rename or its release, and
 \ a copy installed already dropping its own stage, an install a directory
-\ or an unreadable file at its stage's name blocks, each retirement of
+\ or an unreadable file at its stage's name blocks, a folder without
+\ unnamed files still asking for its download, each retirement of
 \ a download stage, each replacement
 \ preparation, that a complete disposable download closes its parent,
 \ and the scan lock test's half without the lock: a disposable partial
@@ -285,8 +286,8 @@ V1-STATE-LENGTH BUFFER: V1-BUF
    s VERIFIED-DOWNLOAD-STAGE-UNMAKE {: f:fd print:MODEL:fingerprint :}
    [: w MUTATE x s RENAME-REFUSED ;] [: f DISCARD ;] finally ;
 
-\ RENAME-MUTATED on target t's install below the root fd at r, its
-\ parent opened as INSTALL-DOWNLOAD-AT opens it.
+\ RENAME-MUTATED on target t's install below the root fd at r, whose
+\ parent is there.
 : INSTALL-RENAME-MUTATED
    ( fd str str DROPBOX:hash ^ARENA:arena fd -- )
    {: root:fd r:str t:str want:DROPBOX:hash ar:^ARENA:arena
@@ -299,8 +300,8 @@ V1-STATE-LENGTH BUFFER: V1-BUF
       ENDOF
    ;MATCH ;
 
-\ PREPARE-REPLACEMENT-AT on target t below the root fd at r, its parent
-\ opened as INSTALL-DOWNLOAD-AT opens it.
+\ PREPARE-REPLACEMENT-AT on target t below the root fd at r, whose parent
+\ is there.
 : PREPARE-BELOW
    ( fd str str DROPBOX:hash ^ARENA:arena -- replacement-preparation )
    {: root:fd r:str t:str c:DROPBOX:hash ar:^ARENA:arena :}
@@ -3699,6 +3700,24 @@ variable REMAINING
    FS:STAT-MODE@ $1FF and FS:MODE-PRIVATE-FILE T=
    root TARGET NO-CONTENT INSTALL s" " T$= s" already-installed" T$= ;
 
+\ Linux's message queue file system: anyone may make a queue in it, and it
+\ makes no unnamed file.
+: QUEUES$ ( -- str ) s" /dev/mqueue" ;
+
+\ A folder that takes new names but no unnamed file asks for the download,
+\ whose own stage may need none. Nothing is made in it.
+: ASKS-WITHOUT-UNNAMED-FILES ( fd -- )
+   {: root:fd :}
+   [: root FS:TEMP-AT FD>N close ;] E-FS-OPEN TTHROWSQ
+   root QUEUES$ TARGET WANT NO-CONTENT AR @ LOCAL:INSTALL-DOWNLOAD-AT
+   INSTALL$ s" " T$= s" download-required" T$= ;
+
+: NO-UNNAMED-FILES-STILL-ASKS-FOR-A-DOWNLOAD ( -- )
+   s" no unnamed files still asks for a download" T-LABEL
+   QUEUES$ FS:DIR? 0= if exit then
+   QUEUES$ FS:OPEN-DIR {: root:fd :}
+   [: root ASKS-WITHOUT-UNNAMED-FILES ;] [: root FD>N close ;] finally ;
+
 : OCCUPIED-STAGE ( fd -- )
    {: root:fd :}
    s" other.txt" STAGE-NAME$ {: sn:str :}
@@ -4493,6 +4512,7 @@ FS:PATHZ-CAP BUFFER: SLOT-FILE-BUF
    RENAMED-DOWNLOAD-REQUIRES-ITS-OWNERSHIP-MARKER
    A-STAGE-INSTALLS-AS-A-READ-ONLY-COPY
    EACH-INSTALL-OUTCOME-IS-REACHED
+   NO-UNNAMED-FILES-STILL-ASKS-FOR-A-DOWNLOAD
    OBJECT-AT-STAGE-NAME-BLOCKS-ONLY-ITS-INSTALL
    EACH-STAGE-RETIREMENT-IS-REACHED
    EACH-REPLACEMENT-PREPARATION-IS-REACHED

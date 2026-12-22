@@ -471,6 +471,26 @@
 \ - A-KILL-BEFORE-A-FINISHED-COPY-GOES-LOSES-NOTHING: over the journal a
 \   kill leaves between two uploads, such a pass sends only the second,
 \   from its copy, and leaves neither copy.
+\ Downloads the system refuses, into a folder its owner made read-only,
+\ their stage being beside their target; none is asked for:
+\ - A-REFUSED-DOWNLOAD-BLOCKS-ONLY-ITS-PATH: an edited file and four new
+\   ones in ro/, one more than LOCAL's slots, are blocked, one line logged
+\   for each, and named by the status, no stage left and no slot taken; the
+\   files before and after them in the batch land and a new file uploads in
+\   that pass, and in the next, the blocks due, another lands and another
+\   uploads; ro/ writable and the blocks due, a pass installs all five.
+\ - A-REFUSED-DOWNLOAD-LEFT-PENDING-BLOCKS-ONLY-ITS-PATH: the same of
+\   plans an earlier pass left pending, which RECOVER replays.
+\ - A-REFUSED-NEW-FOLDER-BLOCKS-THE-FILES-IN-IT: so are a new folder in ro/
+\   and two files in it, and all three arrive once ro/ is writable.
+\ - A-FOLDER-DENIED-MID-FETCH-BLOCKS-THE-NEXT-PASS: ro/ made read-only as
+\   Dropbox answers ends that pass with E-IO; the next blocks the file and
+\   asks for nothing, and it is installed once ro/ is writable.
+\ - A-ROOT-THAT-REFUSES-A-DOWNLOAD-ENDS-THE-PASS: the root itself
+\   read-only throws E-IO, the plan pending, installed once it is writable.
+\ - A-REPLACEMENT-REFUSED-HALF-MADE-ENDS-THE-PASS: a replacement that ended
+\   with its file moved to its guard and its stage gone, ro/ then
+\   read-only, throws E-IO; ro/ writable, the next pass finishes it.
 \ The root and exclusions against the fake Dropbox, Rust's tests of the
 \ same names:
 \ - replaced_local_root_never_replays_pending_deletion
@@ -9517,6 +9537,296 @@ variable COPIES-NAMED
    ar A-FILE-RENAMED-ASIDE-HOLDS-ONLY-THE-PATHS-BENEATH-IT
    ar A-PLAN-AT-A-NEW-COLLISION-GOES-AND-HOLDS-THE-PATHS-BENEATH-IT ;
 
+\ ---- downloads the system refuses ----------------------------------
+
+\ The new files Dropbox holds in ro/: with ro/edit.txt, one more than SLOTS.
+SLOTS constant NEW-FILES
+
+: NEW-PATH ( n ^ARENA:arena -- str )
+   {: k:n ar :}
+   s" ro/new-" k ar NUMBERED ;
+: NEW-REV ( n ^ARENA:arena -- str )
+   {: k:n ar :}
+   s" rev-new-" k ar NUMBERED ;
+: NEW-BODY ( n ^ARENA:arena -- str )
+   {: k:n ar :}
+   s" bytes of the new file " k ar NUMBERED ;
+
+: EDIT-BODY$ ( -- str ) s" ro/edit.txt as edited on Dropbox" ;
+: LISTED-FIRST$ ( -- str ) s" listed before the refused files" ;
+: LISTED-LAST$ ( -- str ) s" listed after the refused files" ;
+: LISTED-DUE$ ( -- str ) s" listed when the refused files are due" ;
+
+\ The fake serves b as rev v of /<p> and lists it on a page of its own,
+\ cursor v, more pages following.
+: SERVED-NEXT ( str str str ^ARENA:arena -- )
+   {: p:str v:str b:str ar :}
+   p v b ar SERVES
+   b ar IDENTITY {: h:DROPBOX:hash :}
+   SB-RESET s" /" SB-APPEND p SB-APPEND SB$ ar ARENA:COPY {: l:str :}
+   [: l l v h FILE-JSON+ ;] ar ENTRIES v true PAGE ;
+
+\ ro/ and quiet.txt, which only the root holds; ro/edit.txt, in the
+\ baseline as kept, edited on Dropbox, NEW-FILES new files there, and
+\ a.txt and z.txt, new beside ro/. Each later listing holds the file the
+\ pass before it uploads, the first of them due.txt too, new.
+: CHANGED-IN-RO ( ^run MODEL:remote ^ARENA:arena -- )
+   {: x kept ar :}
+   [: s" /ro" s" /ro" FOLDER-JSON+ ;] ar ENTRIES s" down-ro" true PAGE
+   s" a.txt" s" rev-before" LISTED-FIRST$ ar SERVED-NEXT
+   s" ro/edit.txt" s" rev-edit" EDIT-BODY$ ar SERVED-NEXT
+   NEW-FILES 0 ?do
+      i ar NEW-PATH i ar NEW-REV i ar NEW-BODY ar SERVED-NEXT
+   loop
+   s" z.txt" s" rev-after" LISTED-LAST$ ar SERVED-NEXT
+   s" down-listed" ar EMPTY-PAGE
+   s" due.txt" s" rev-due" LISTED-DUE$ ar SERVED-NEXT
+   s" quiet.txt" s" 01701" SIBLING$ s" down-again" ar LISTED-ALONE
+   s" later.txt" s" 01702" SIBLING-EDIT$ s" down-due" ar LISTED-ALONE
+   x s" ro" MKDIR-IN  x s" ro/edit.txt" RO-BYTES$ WRITE-IN
+   x s" quiet.txt" SIBLING$ WRITE-IN
+   x s" ro" SEED-DIRECTORY-BASELINE  x s" ro/edit.txt" kept SEED-BASELINE ;
+
+\ The plans of CHANGED-IN-RO's downloads in ro/, as a pass that ended
+\ early leaves them.
+: DOWNLOADS-PLANNED ( ^run MODEL:remote ^ARENA:arena -- )
+   {: x kept ar :}
+   x s" ro/edit.txt" EDIT-BODY$ s" rev-edit" ar REMOTE-FILE
+   kept SOURCE-CONTENT MODEL-OPERATION:REPLACE-LOCAL OPERATION-AT
+   NEW-FILES 0 ?do
+      x i ar NEW-PATH i ar NEW-BODY i ar NEW-REV ar REMOTE-FILE
+      INSTALLING drop
+   loop ;
+
+\ The run's blocked plans are n, each held as refused, none pending.
+: HELD-REFUSED ( ^run n -- )
+   {: x n:n :}
+   x BLOCKED-OF {: held :}
+   held VEC:COUNT n T=
+   held VEC:COUNT 0 ?do
+      held i VEC:AT @ HELD-FOR$ s" local-rejected" T$=
+   loop
+   x PENDING-OF VEC:COUNT 0 T= ;
+
+: NO-SLOTS ( ^run -- )
+   {: x :}
+   SLOTS 0 ?do x i SLOT-AT FS:EXISTS? TFALSE loop ;
+
+\ The run's blocked plans are those of the refused downloads, each held as
+\ refused; ro/ holds edit.txt alone, as it was, in the baseline too, and
+\ no slot is kept.
+\ Dropbox was asked for the got files that landed alone.
+: DOWNLOADS-HELD ( ^run MODEL:remote n -- )
+   {: x kept got:n :}
+   x NEW-FILES 1+ HELD-REFUSED
+   x s" ro" IN-ROOT s" edit.txt" NAMES-ARE
+   x s" ro/edit.txt" IN-ROOT RO-BYTES$ HOLDS-BYTES
+   x s" ro/edit.txt" kept BASELINE-AT
+   x NO-SLOTS
+   DOWNLOAD$ TEST-DROPBOX:CALLS got T= ;
+
+\ The status text naming each refused download.
+: REFUSED-STATUS$ ( ^ARENA:arena -- str )
+   {: ar :}
+   s\" Omabox status:\n" s" ro/edit.txt" ar LONG-LINE
+   NEW-FILES 0 ?do i ar NEW-PATH ar LONG-LINE loop ;
+
+\ With ro/ read-only: a pass that lands a.txt and z.txt, uploads quiet.txt
+\ and leaves the downloads in ro/ held, one line logged for each, then,
+\ their blocks due, one that does so again, lands due.txt and uploads
+\ later.txt.
+: REFUSED-DOWNLOAD-PASSES ( str ^run str MODEL:remote -- )
+   {: d:str x rec:str kept :}
+   x RUN-ARENA @ {: ar :}
+   d [: x rec PASSED COMPLETE ERRORS-IN NEW-FILES 1+ T= ;] ar LOGGED
+   10 STR:COUNT-CHAR NEW-FILES 1+ T=
+   x kept 2 DOWNLOADS-HELD
+   x s" a.txt" IN-ROOT LISTED-FIRST$ HOLDS-BYTES
+   x s" z.txt" IN-ROOT LISTED-LAST$ HOLDS-BYTES
+   x s" quiet.txt" SIBLING$ s" 01701" ar REMOTE-FILE BASELINE-AT
+   x s" later.txt" SIBLING-EDIT$ WRITE-IN
+   x BLOCKS-DUE
+   d [: x rec PASSED COMPLETE ERRORS-IN NEW-FILES 1+ T= ;] ar LOGGED
+   10 STR:COUNT-CHAR NEW-FILES 1+ T=
+   x kept 3 DOWNLOADS-HELD
+   x s" due.txt" IN-ROOT LISTED-DUE$ HOLDS-BYTES
+   x s" later.txt" SIBLING-EDIT$ s" 01702" ar REMOTE-FILE BASELINE-AT
+   d x STATUS$ ar REFUSED-STATUS$ T$= ;
+
+\ The case's passes while ro/ is read-only, then, writable and due, one
+\ that installs what they left.
+: REFUSED-THEN-INSTALLED ( str ^run str MODEL:remote -- )
+   {: d:str x rec:str kept :}
+   x RUN-ARENA @ {: ar :}
+   x RUN-JOURNAL @ s" dbid:account" s" namespace" s" "
+   JOURNAL-DROPBOX--BINDING:MAKE ar JOURNAL:BIND-DROPBOX-ROOT BOUND-ANY
+   x s" ro" IN-ROOT {: ro:str :}
+   ro NO-WRITES FS:CHMOD-MODE
+   [: d x rec kept REFUSED-DOWNLOAD-PASSES ;]
+   [: ro FS:MODE-PRIVATE-DIR FS:CHMOD-MODE ;] finally
+   x BLOCKS-DUE
+   x rec PASSED COMPLETE ERRORS-IN 0 T=
+   x BLOCKED-OF VEC:COUNT 0 T=
+   x s" ro/edit.txt" IN-ROOT EDIT-BODY$ HOLDS-BYTES
+   x s" ro/edit.txt" EDIT-BODY$ s" rev-edit" ar REMOTE-FILE BASELINE-AT
+   NEW-FILES 0 ?do x i ar NEW-PATH IN-ROOT i ar NEW-BODY HOLDS-BYTES loop
+   DOWNLOAD$ TEST-DROPBOX:CALLS NEW-FILES 4 + T=
+   x NO-SLOTS
+   DELETE$ TEST-DROPBOX:CALLS 0 T=
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 2 T= ;
+
+: A-REFUSED-DOWNLOAD-BLOCKS-ONLY-ITS-PATH ( ^ARENA:arena -- )
+   {: ar :}
+   s" a refused download blocks only its path" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   RO-BYTES$ s" rev-kept" ar REMOTE-FILE {: kept :}
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x kept ar CHANGED-IN-RO
+   d x rec kept REFUSED-THEN-INSTALLED
+   d x STEP-GONE ;
+
+: A-REFUSED-DOWNLOAD-LEFT-PENDING-BLOCKS-ONLY-ITS-PATH ( ^ARENA:arena -- )
+   {: ar :}
+   s" a refused download left pending blocks only its path" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   RO-BYTES$ s" rev-kept" ar REMOTE-FILE {: kept :}
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x kept ar CHANGED-IN-RO
+   x kept ar DOWNLOADS-PLANNED
+   d x rec kept REFUSED-THEN-INSTALLED
+   d x STEP-GONE ;
+
+\ PASS while ro/ is read-only, ro/ then writable whatever the pass did.
+: RO-PASSED ( ^run str -- outcome )
+   {: x rec:str :}
+   x s" ro" IN-ROOT {: ro:str :}
+   ro NO-WRITES FS:CHMOD-MODE
+   [: x rec PASSED ;] [: ro FS:MODE-PRIVATE-DIR FS:CHMOD-MODE ;] finally ;
+
+: A-REFUSED-NEW-FOLDER-BLOCKS-THE-FILES-IN-IT ( ^ARENA:arena -- )
+   {: ar :}
+   s" a refused new folder blocks the files in it" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   [: s" /ro" s" /ro" FOLDER-JSON+ COMMA+
+      s" /ro/new" s" /ro/new" FOLDER-JSON+ ;]
+   ar ENTRIES s" new-folder" true PAGE
+   s" ro/new/one.txt" s" rev-one" LISTED-FIRST$ ar SERVED-NEXT
+   s" ro/new/two.txt" s" rev-two" LISTED-LAST$ ar SERVED-NEXT
+   s" z.txt" s" rev-after" LISTED-DUE$ ar SERVED-NEXT
+   s" new-listed" ar EMPTY-PAGE
+   s" new-again" ar EMPTY-PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" ro" MKDIR-IN  x s" ro" SEED-DIRECTORY-BASELINE
+   d [: x rec RO-PASSED COMPLETE ERRORS-IN 3 T= ;] ar LOGGED drop
+   x 3 HELD-REFUSED
+   x s" ro" IN-ROOT s" " NAMES-ARE
+   x s" z.txt" IN-ROOT LISTED-DUE$ HOLDS-BYTES
+   DOWNLOAD$ TEST-DROPBOX:CALLS 1 T=
+   x BLOCKS-DUE
+   x rec PASSED COMPLETE ERRORS-IN 0 T=
+   x s" ro/new" IN-ROOT S\" one.txt\ntwo.txt" NAMES-ARE
+   x s" ro/new/one.txt" IN-ROOT LISTED-FIRST$ HOLDS-BYTES
+   x s" ro/new/two.txt" IN-ROOT LISTED-LAST$ HOLDS-BYTES
+   DOWNLOAD$ TEST-DROPBOX:CALLS 3 T=
+   d x STEP-GONE ;
+
+\ The folder DENY-WRITES makes read-only.
+TYPED-VARIABLE DENYING str
+
+: DENY-WRITES ( -- ) DENYING @ NO-WRITES FS:CHMOD-MODE ;
+
+: A-FOLDER-DENIED-MID-FETCH-BLOCKS-THE-NEXT-PASS ( ^ARENA:arena -- )
+   {: ar :}
+   s" a folder denied mid-fetch blocks the next pass" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   [: s" /ro" s" /ro" FOLDER-JSON+ ;] ar ENTRIES s" mid-ro" true PAGE
+   s" ro/f.txt" s" rev-edit" EDIT-BODY$ ar SERVED-NEXT
+   s" mid-listed" ar EMPTY-PAGE
+   s" mid-again" ar EMPTY-PAGE
+   s" mid-due" ar EMPTY-PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" ro" MKDIR-IN  x s" ro" SEED-DIRECTORY-BASELINE
+   x s" ro" IN-ROOT DENYING !
+   [: DENY-WRITES ;] TEST-DROPBOX:DURING-DOWNLOAD!
+   [: d [: [: x rec PASSED drop ;] LOCAL:E-IO TTHROWSQ ;] ar LOGGED drop ;]
+   [: DENYING @ FS:MODE-PRIVATE-DIR FS:CHMOD-MODE ;] finally
+   x PENDING-OF VEC:COUNT 1 T=
+   d [: x rec RO-PASSED COMPLETE ERRORS-IN 1 T= ;] ar LOGGED drop
+   x 1 HELD-REFUSED
+   DOWNLOAD$ TEST-DROPBOX:CALLS 1 T=
+   x BLOCKS-DUE
+   x rec PASSED COMPLETE ERRORS-IN 0 T=
+   x s" ro/f.txt" IN-ROOT EDIT-BODY$ HOLDS-BYTES
+   x NO-SLOTS
+   d x STEP-GONE ;
+
+: A-ROOT-THAT-REFUSES-A-DOWNLOAD-ENDS-THE-PASS ( ^ARENA:arena -- )
+   {: ar :}
+   s" a root that refuses a download ends the pass" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   s" f.txt" s" rev-edit" EDIT-BODY$ ar SERVES
+   s" f.txt" s" rev-edit" EDIT-BODY$ s" root-listed" ar LISTED-ALONE
+   s" root-again" ar EMPTY-PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   d x rec x RUN-ROOT @ PASS-DENIED
+   DOWNLOAD$ TEST-DROPBOX:CALLS 0 T=
+   x RUN-ROOT @ s" " NAMES-ARE
+   x rec PASSED COMPLETE drop
+   x s" f.txt" IN-ROOT EDIT-BODY$ HOLDS-BYTES
+   d x STEP-GONE ;
+
+\ ro/f.txt was moved to its guard by a replacement that ended there, its
+\ stage gone since: were the plan blocked, the scan would read the file as
+\ deleted here. The pass ends instead, and the next finishes the
+\ replacement.
+: A-REPLACEMENT-REFUSED-HALF-MADE-ENDS-THE-PASS ( ^ARENA:arena -- )
+   {: ar :}
+   s" a replacement refused half made ends the pass" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   RO-BYTES$ s" rev-kept" ar REMOTE-FILE {: kept :}
+   EDIT-BODY$ s" rev-edit" ar REMOTE-FILE {: edit :}
+   s" ro/f.txt" s" rev-edit" EDIT-BODY$ ar SERVES
+   EDIT-BODY$ ar IDENTITY {: h:DROPBOX:hash :}
+   [: s" /ro" s" /ro" FOLDER-JSON+ COMMA+
+      s" /ro/f.txt" s" /ro/f.txt" s" rev-edit" h FILE-JSON+ ;]
+   ar ENTRIES s" half-listed" false PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" ro" MKDIR-IN
+   x REPLACED-GUARD$ RO-BYTES$ WRITE-IN
+   x s" ro" SEED-DIRECTORY-BASELINE
+   x s" ro/f.txt" kept SEED-BASELINE
+   x s" ro/f.txt" edit kept SOURCE-CONTENT MODEL-OPERATION:REPLACE-LOCAL
+   OPERATION-AT
+   d x rec x s" ro" IN-ROOT PASS-DENIED
+   DOWNLOAD$ TEST-DROPBOX:CALLS 0 T=
+   x rec PASSED COMPLETE drop
+   x s" ro" IN-ROOT s" f.txt" NAMES-ARE
+   x s" ro/f.txt" IN-ROOT EDIT-BODY$ HOLDS-BYTES
+   x s" ro/f.txt" edit BASELINE-AT
+   DELETE$ TEST-DROPBOX:CALLS 0 T=
+   d x STEP-GONE ;
+
+: REFUSED-DOWNLOADS-CASES ( ^ARENA:arena -- )
+   {: ar :}
+   ar A-REFUSED-DOWNLOAD-BLOCKS-ONLY-ITS-PATH
+   ar A-REFUSED-DOWNLOAD-LEFT-PENDING-BLOCKS-ONLY-ITS-PATH
+   ar A-REFUSED-NEW-FOLDER-BLOCKS-THE-FILES-IN-IT
+   ar A-FOLDER-DENIED-MID-FETCH-BLOCKS-THE-NEXT-PASS
+   ar A-ROOT-THAT-REFUSES-A-DOWNLOAD-ENDS-THE-PASS
+   ar A-REPLACEMENT-REFUSED-HALF-MADE-ENDS-THE-PASS ;
+
 \ ---- the root and exclusions against the fake Dropbox ---------------
 
 : UNROOTED-PASS? ( outcome -- bool )
@@ -10081,7 +10391,8 @@ TYPED-VARIABLE STAND-IN-UPLOAD str
       ar HALF-REPLACED-CASES
       ar EDITS-AND-DIRECTORIES-CASES ar CASE-COLLISION-PASS-CASES
       ar DIRECTORY-COLLISION-CASES ar DIRECTORY-DELETION-CASES
-      ar BUSY-FILE-CASES ar ROOT-AND-EXCLUSIONS-CASES ;]
+      ar BUSY-FILE-CASES ar REFUSED-DOWNLOADS-CASES
+      ar ROOT-AND-EXCLUSIONS-CASES ;]
    [: TEST-CLIENT:MAIN @ DROPBOX:CLOSE ;]
    finally ;
 
