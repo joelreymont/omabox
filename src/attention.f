@@ -187,6 +187,7 @@ ARENA SLOTS JOURNAL:journal
          s" a Dropbox object blocks the file path" ENDOF
       conflict-copy-occupied OF
          s" another file holds this path's conflict copy name" ENDOF
+      local-rejected OF s" the system refused to change it here" ENDOF
    ;MATCH ;
 
 
@@ -276,6 +277,7 @@ ARENA SLOTS JOURNAL:journal
       local-object-in-way OF true ENDOF
       remote-object OF false ENDOF
       conflict-copy-occupied OF false ENDOF
+      local-rejected OF false ENDOF
    ;MATCH 0= if false exit then
    ops 0 VEC:AT @ JOURNAL-PLANNED--OPERATION:UNMAKE {: id at o s :}
    o MODEL-OPERATION:DELETE-LOCAL-DIRECTORY MODEL:OPERATION= ;

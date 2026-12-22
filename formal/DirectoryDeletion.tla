@@ -306,7 +306,9 @@ ApplyLocalDirDelete ==
           /\ baseDir' = "Absent"
           /\ planDir' = "None"
           /\ UNCHANGED localDir
-       \/ \* occupied: the plan is blocked until its retry time
+       \/ \* occupied: the plan is blocked until its retry time. The system
+          \* refusing the rmdir blocks it the same way and is not modelled,
+          \* so RemoteDeletionSettles assumes it does not.
           /\ localDir = "Present" /\ (ignored \/ localFile # "Absent")
           /\ planDir' = "Blocked"
           /\ UNCHANGED <<localDir, baseDir>>

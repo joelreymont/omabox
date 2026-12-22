@@ -289,6 +289,21 @@
 \ - file_beside_a_same_named_directory_still_deletes_locally
 \ - file_beside_a_same_named_directory_still_uploads_a_local_edit
 \ - inaccessible_directory_never_deletes_its_dropbox_contents
+\ Local deletes the system refuses, in a folder its owner made read-only:
+\ - A-REFUSED-DELETE-BLOCKS-ONLY-ITS-PATH: Dropbox deletes a file, an
+\   empty folder and a folder in a folder in ro/: the three deletes in
+\   ro/ itself are blocked, one line logged for each, the deepest folder
+\   goes, and a new file uploads in that pass and in the next, which
+\   tries none again; ro/ writable and the blocks due, a pass makes the
+\   deletes, Dropbox asked for none.
+\ - A-REFUSED-DELETE-LEFT-PENDING-BLOCKS-ONLY-ITS-PATH: the same of plans
+\   an earlier pass left pending, which the pass replays before it scans
+\   or lists.
+\ - A-ROOT-THAT-REFUSES-EVERY-DELETE-ENDS-THE-PASS: the root itself
+\   read-only throws E-IO, the plan pending, made once it is writable.
+\ - A-DELETE-REFUSED-HALF-MADE-ENDS-THE-PASS: a delete that ended with
+\   its file moved to its guard, ro/ then read-only and Dropbox holding
+\   the file again, throws E-IO and deletes nothing on Dropbox.
 \ Edits and directories against the fake Dropbox, Rust's tests of the
 \ same names, each download installed in its pass and no account
 \ request:
@@ -344,9 +359,23 @@
 \ - a_kept_folder_renamed_by_case_stays_deleted_on_dropbox, Rust having none:
 \   its plan is made again at the new spelling and blocked again, and no
 \   folder is created on Dropbox
+\ - A-REFUSED-DELETE-RENAMED-BY-CASE-STAYS-DELETED-ON-DROPBOX: a file
+\   whose delete was refused, its folder then writable and the file renamed
+\   by case, goes in two passes once due, with no upload.
+\ - AN-EDIT-TO-A-FILE-RENAMED-BY-CASE-IS-INSTALLED: a pending replacement
+\   at the old spelling is made again at the new one, and installs.
 \ - a_folder_below_a_new_symlink_keeps_no_plan, Rust having none: the fake's
 \   listing hook turns the folder's parent into a symlink after the scan;
 \   the plan is retired, and the next pass rests with none
+\ - A-KEPT-FOLDER-AND-A-REFUSED-DELETE-SHOW-APART: in one pass a folder
+\   kept for its ignored file and a read-only folder's file and folder,
+\   deleted with it, show their own lines; the two refused deletes alone
+\   are sync errors, and the passes end.
+\ - NAMES-TOO-LONG-BLOCK-ONLY-THEIR-PATHS: a folder, a file in it and a
+\   file with names longer than the file system takes are blocked, one line
+\   logged for each, and named by the status, nothing downloaded; a new
+\   file uploads in that pass, the next tries none again, and one with the
+\   blocks due blocks them again.
 \ - local_directory_deletion_removes_dropbox_directories_after_their_entries,
 \   the listing and probe pages in one queue in the order Rust's requests
 \   take them
@@ -3474,6 +3503,7 @@ READ-CAP BUFFER: READ-BUF
       conflict-copy-occupied OF
          s" conflict-copy-occupied" SB-APPEND
       ENDOF
+      local-rejected OF s" local-rejected" SB-APPEND ENDOF
    ;MATCH ;
 
 \ A plan's status: pending, completed, or the reason it is blocked.
@@ -6393,6 +6423,211 @@ $1C0 constant OWNER-ACCESS
    ar FILE-BESIDE-A-SAME-NAMED-DIRECTORY-STILL-UPLOADS-A-LOCAL-EDIT
    ar INACCESSIBLE-DIRECTORY-NEVER-DELETES-ITS-DROPBOX-CONTENTS ;
 
+\ ---- local deletes the system refuses ------------------------------
+
+: RO-BYTES$ ( -- str ) s" deleted on Dropbox, kept by a read-only folder" ;
+
+\ 0500: names in the folder cannot change.
+$140 constant NO-WRITES
+
+\ ro/ holding f.txt, gone/ and top/leaf/, and quiet.txt, which only the
+\ root holds; every path in ro/ is in the baseline and deleted on
+\ Dropbox, whose first listing holds ro/ alone and each later one the
+\ file the pass before it uploads.
+: DELETED-IN-RO ( ^run MODEL:remote ^ARENA:arena -- )
+   {: x kept ar :}
+   [: s" /ro" s" /ro" FOLDER-JSON+ ;] ar ENTRIES s" ro-listed" false PAGE
+   s" quiet.txt" s" 01701" SIBLING$ s" ro-again" ar LISTED-ALONE
+   s" later.txt" s" 01702" SIBLING-EDIT$ s" ro-due" ar LISTED-ALONE
+   x s" ro" MKDIR-IN  x s" ro/gone" MKDIR-IN
+   x s" ro/top" MKDIR-IN  x s" ro/top/leaf" MKDIR-IN
+   x s" ro/f.txt" RO-BYTES$ WRITE-IN
+   x s" quiet.txt" SIBLING$ WRITE-IN
+   x s" ro" SEED-DIRECTORY-BASELINE  x s" ro/gone" SEED-DIRECTORY-BASELINE
+   x s" ro/top" SEED-DIRECTORY-BASELINE
+   x s" ro/top/leaf" SEED-DIRECTORY-BASELINE
+   x s" ro/f.txt" kept SEED-BASELINE ;
+
+\ A pending plan of the operation, recorded at path p.
+: OPERATION-AT ( ^run str MODEL:operation -- )
+   {: x p:str op :}
+   x RUN-ARENA @ {: ar :}
+   x RUN-JOURNAL @ p TEST-CLIENT:DISPLAY op ar ONE-OPERATION ar
+   JOURNAL:RECORD-PLAN WRITTEN TTRUE drop ;
+
+\ The plans of DELETED-IN-RO's deletes, as a pass that ended early
+\ leaves them.
+: DELETES-PLANNED ( ^run MODEL:remote -- )
+   {: x kept :}
+   x s" ro/f.txt" kept SOURCE-CONTENT MODEL-OPERATION:DELETE-LOCAL
+   OPERATION-AT
+   x s" ro/gone" MODEL-OPERATION:DELETE-LOCAL-DIRECTORY OPERATION-AT
+   x s" ro/top/leaf" MODEL-OPERATION:DELETE-LOCAL-DIRECTORY OPERATION-AT
+   x s" ro/top" MODEL-OPERATION:DELETE-LOCAL-DIRECTORY OPERATION-AT ;
+
+: ERRORS-IN ( report -- n )
+   RECONCILE-REPORT:UNMAKE {: r:n o:n p:n b:n e:n c:n s:bool :} e ;
+
+\ The run's blocked plans are those of the refused deletes, each held as
+\ refused, and what they delete is here, in the baseline too.
+: REFUSED-HELD ( ^run MODEL:remote -- )
+   {: x kept :}
+   x BLOCKED-OF {: held :}
+   held VEC:COUNT 3 T=
+   held VEC:COUNT 0 ?do
+      held i VEC:AT @ HELD-FOR$ s" local-rejected" T$=
+   loop
+   x PENDING-OF VEC:COUNT 0 T=
+   x s" ro/f.txt" IN-ROOT RO-BYTES$ HOLDS-BYTES
+   x s" ro/f.txt" kept BASELINE-AT
+   x s" ro/gone" FOLDER-IN? TTRUE  x s" ro/gone" FOLDER-BASELINE-AT
+   x s" ro/top" FOLDER-IN? TTRUE  x s" ro/top" FOLDER-BASELINE-AT
+   x s" ro/top/leaf" FOLDER-IN? TFALSE ;
+
+\ With ro/ read-only: a pass that uploads quiet.txt and leaves the
+\ deletes held, one line logged for each, then one that uploads
+\ later.txt and tries no delete.
+: REFUSED-PASSES ( str ^run str MODEL:remote -- )
+   {: d:str x rec:str kept :}
+   d [: x rec PASSED COMPLETE ERRORS-IN 3 T= ;] x RUN-ARENA @ LOGGED
+   {: t:str :}
+   t 10 STR:COUNT-CHAR 3 T=
+   x kept REFUSED-HELD
+   x s" quiet.txt" SIBLING$ s" 01701" x RUN-ARENA @ REMOTE-FILE BASELINE-AT
+   x s" later.txt" SIBLING-EDIT$ WRITE-IN
+   x rec PASSED COMPLETE ERRORS-IN 3 T=
+   x kept REFUSED-HELD
+   x s" later.txt" SIBLING-EDIT$ s" 01702" x RUN-ARENA @ REMOTE-FILE
+   BASELINE-AT ;
+
+\ Every blocked plan's retry time has come.
+: BLOCKS-DUE ( ^run -- )
+   {: x :}
+   x BLOCKED-OF {: held :}
+   held VEC:COUNT 0 ?do
+      x held i VEC:AT @ ID-OF MODEL-BLOCKAGE:LOCAL-REJECTED 0
+      BLOCKED-UNTIL
+   loop ;
+
+\ The case's passes while ro/ is read-only, then, writable and due, one
+\ that makes the deletes; nothing was deleted on Dropbox or made there
+\ but the two new files.
+: REFUSED-THEN-MADE ( str ^run str MODEL:remote -- )
+   {: d:str x rec:str kept :}
+   x s" ro" IN-ROOT {: ro:str :}
+   ro NO-WRITES FS:CHMOD-MODE
+   [: d x rec kept REFUSED-PASSES ;]
+   [: ro FS:MODE-PRIVATE-DIR FS:CHMOD-MODE ;] finally
+   x BLOCKS-DUE
+   x rec PASSED COMPLETE ERRORS-IN 0 T=
+   ro s" " NAMES-ARE
+   x s" quiet.txt" IN-ROOT SIBLING$ HOLDS-BYTES
+   x s" later.txt" IN-ROOT SIBLING-EDIT$ HOLDS-BYTES
+   x s" ro" FOLDER-BASELINE-AT
+   x s" ro/f.txt" NO-BASELINE? TTRUE
+   x s" ro/gone" NO-BASELINE? TTRUE
+   x s" ro/top" NO-BASELINE? TTRUE
+   DELETE$ TEST-DROPBOX:CALLS 0 T=
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 2 T= ;
+
+: A-REFUSED-DELETE-BLOCKS-ONLY-ITS-PATH ( ^ARENA:arena -- )
+   {: ar :}
+   s" a refused delete blocks only its path" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   RO-BYTES$ s" rev-kept" ar REMOTE-FILE {: kept :}
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x kept ar DELETED-IN-RO
+   d x rec kept REFUSED-THEN-MADE
+   d x STEP-GONE ;
+
+: A-REFUSED-DELETE-LEFT-PENDING-BLOCKS-ONLY-ITS-PATH ( ^ARENA:arena -- )
+   {: ar :}
+   s" a refused delete left pending blocks only its path" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   RO-BYTES$ s" rev-kept" ar REMOTE-FILE {: kept :}
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x kept ar DELETED-IN-RO
+   x kept DELETES-PLANNED
+   d x rec kept REFUSED-THEN-MADE
+   d x STEP-GONE ;
+
+\ A pass while p, a directory of the case d, is read-only throws LOCAL's
+\ E-IO, its one plan still pending.
+: PASS-DENIED ( str ^run str str -- )
+   {: d:str x rec:str p:str :}
+   p NO-WRITES FS:CHMOD-MODE
+   [: d [: [: x rec PASSED drop ;] LOCAL:E-IO TTHROWSQ ;]
+      x RUN-ARENA @ LOGGED ;]
+   [: p FS:MODE-PRIVATE-DIR FS:CHMOD-MODE ;] finally {: t:str :}
+   t s" Permission denied" STR:CONTAINS? TTRUE
+   x BLOCKED-OF VEC:COUNT 0 T=
+   x PENDING-OF VEC:COUNT 1 T= ;
+
+: A-ROOT-THAT-REFUSES-EVERY-DELETE-ENDS-THE-PASS ( ^ARENA:arena -- )
+   {: ar :}
+   s" a root that refuses every delete ends the pass" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   RO-BYTES$ s" rev-kept" ar REMOTE-FILE {: kept :}
+   s" root-listed" ar EMPTY-PAGE
+   s" root-again" ar EMPTY-PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" f.txt" RO-BYTES$ WRITE-IN
+   x s" f.txt" kept SEED-BASELINE
+   d x rec x RUN-ROOT @ PASS-DENIED
+   x s" f.txt" IN-ROOT RO-BYTES$ HOLDS-BYTES
+   x rec PASSED COMPLETE drop
+   x s" f.txt" IN-ROOT FS:EXISTS? TFALSE
+   x s" f.txt" NO-BASELINE? TTRUE
+   d x STEP-GONE ;
+
+\ The name LOCAL moves ro/f.txt, holding RO-BYTES$, to before it removes it.
+: KEPT-GUARD$ ( -- str )
+   s" ro/.omabox-deleted-ddf5d6d905420f87070a6d285baf3845a0e41e02b17271bd5dfd61560e89a87f" ;
+
+\ ro/f.txt was moved to its guard by a delete that ended there, and
+\ Dropbox holds the file again: were the plan blocked, the scan would read
+\ the file as deleted here and the pass delete Dropbox's. The pass ends
+\ instead, and the next finishes the delete and downloads the file.
+: A-DELETE-REFUSED-HALF-MADE-ENDS-THE-PASS ( ^ARENA:arena -- )
+   {: ar :}
+   s" a delete refused half made ends the pass" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   RO-BYTES$ s" rev-again" ar REMOTE-FILE {: again :}
+   s" ro/f.txt" s" rev-again" RO-BYTES$ ar SERVES
+   RO-BYTES$ ar IDENTITY {: h:DROPBOX:hash :}
+   [: s" /ro" s" /ro" FOLDER-JSON+ COMMA+
+      s" /ro/f.txt" s" /ro/f.txt" s" rev-again" h FILE-JSON+ ;]
+   ar ENTRIES s" ro-restored" false PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" ro" MKDIR-IN
+   x KEPT-GUARD$ RO-BYTES$ WRITE-IN
+   x s" ro" SEED-DIRECTORY-BASELINE
+   x s" ro/f.txt" RO-BYTES$ s" rev-kept" ar REMOTE-FILE SEED-BASELINE
+   x s" ro/f.txt" h MODEL-OPERATION:DELETE-LOCAL OPERATION-AT
+   d x rec x s" ro" IN-ROOT PASS-DENIED
+   DELETE$ TEST-DROPBOX:CALLS 0 T=
+   x rec PASSED COMPLETE drop
+   x KEPT-GUARD$ IN-ROOT FS:EXISTS? TFALSE
+   x s" ro/f.txt" IN-ROOT RO-BYTES$ HOLDS-BYTES
+   x s" ro/f.txt" again BASELINE-AT
+   DELETE$ TEST-DROPBOX:CALLS 0 T=
+   d x STEP-GONE ;
+
+: REFUSED-DELETES-CASES ( ^ARENA:arena -- )
+   {: ar :}
+   ar A-REFUSED-DELETE-BLOCKS-ONLY-ITS-PATH
+   ar A-REFUSED-DELETE-LEFT-PENDING-BLOCKS-ONLY-ITS-PATH
+   ar A-ROOT-THAT-REFUSES-EVERY-DELETE-ENDS-THE-PASS
+   ar A-DELETE-REFUSED-HALF-MADE-ENDS-THE-PASS ;
+
 \ ---- edits and directories against the fake Dropbox ---------------
 
 : REMOTE-EDIT$ ( -- str ) s" later Dropbox edit" ;
@@ -7850,6 +8085,58 @@ $180 constant MODE-0600
    TEST-DROPBOX:SEEN$ s" /2/files/create_folder_v2" STR:CONTAINS? TFALSE
    d x STEP-GONE ;
 
+\ A refused delete's file renamed by case is deleted at its new spelling:
+\ its old name's absence is no deletion, so Dropbox gets no file back.
+: A-REFUSED-DELETE-RENAMED-BY-CASE-STAYS-DELETED-ON-DROPBOX
+   ( ^ARENA:arena -- )
+   {: ar :}
+   s" a refused delete renamed by case stays deleted on dropbox" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   [: s" /ro" s" /ro" FOLDER-JSON+ ;] ar ENTRIES s" case-refused" false PAGE
+   s" case-made" ar EMPTY-PAGE  s" case-gone" ar EMPTY-PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" ro" MKDIR-IN  x s" ro/f.txt" RO-BYTES$ WRITE-IN
+   x s" ro" SEED-DIRECTORY-BASELINE
+   x s" ro/f.txt" RO-BYTES$ s" rev-kept" ar REMOTE-FILE SEED-BASELINE
+   x s" ro" IN-ROOT {: ro:str :}
+   ro NO-WRITES FS:CHMOD-MODE
+   [: x rec PASSED COMPLETE ERRORS-IN 1 T= ;]
+   [: ro FS:MODE-PRIVATE-DIR FS:CHMOD-MODE ;] finally
+   x s" ro/f.txt" IN-ROOT x s" ro/F.txt" IN-ROOT FS:RENAME-FILE
+   x BLOCKS-DUE
+   x rec PASSED COMPLETE ERRORS-IN 0 T=
+   x rec PASSED COMPLETE ERRORS-IN 0 T=
+   ro s" " NAMES-ARE
+   x s" ro/f.txt" NO-BASELINE? TTRUE
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 0 T=
+   d x STEP-GONE ;
+
+\ A replacement planned at the file's old spelling is made at its new one.
+: AN-EDIT-TO-A-FILE-RENAMED-BY-CASE-IS-INSTALLED ( ^ARENA:arena -- )
+   {: ar :}
+   s" an edit to a file renamed by case is installed" T-LABEL
+   TEST-DROPBOX:RESET
+   RO-BYTES$ s" rev-kept" ar REMOTE-FILE {: kept :}
+   SIBLING$ s" rev-edit" ar REMOTE-FILE {: edit :}
+   s" f.txt" s" rev-edit" SIBLING$ ar SERVES
+   s" f.txt" s" rev-edit" SIBLING$ s" edit-listed" ar LISTED-ALONE
+   s" edit-again" ar EMPTY-PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" F.txt" RO-BYTES$ WRITE-IN
+   x s" f.txt" kept SEED-BASELINE
+   x s" f.txt" edit kept SOURCE-CONTENT MODEL-OPERATION:REPLACE-LOCAL
+   OPERATION-AT
+   x rec PASSED COMPLETE ERRORS-IN 0 T=
+   x rec PASSED COMPLETE ERRORS-IN 0 T=
+   x s" F.txt" IN-ROOT SIBLING$ HOLDS-BYTES
+   x PENDING-OF VEC:COUNT 0 T=
+   x s" f.txt" edit BASELINE-AT
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 0 T=
+   d x STEP-GONE ;
+
 \ The parent the listing's hook moves away, leaving a symlink to it.
 TYPED-VARIABLE LINK-AT str
 TYPED-VARIABLE AWAY-AT str
@@ -7880,6 +8167,112 @@ TYPED-VARIABLE AWAY-AT str
    x PENDING-OF VEC:COUNT 0 T=
    x BLOCKED-OF VEC:COUNT 0 T=
    x s" parent/gone" FOLDER-BASELINE-AT
+   d x STEP-GONE ;
+
+: KEPT-AND-REFUSED$ ( -- str )
+   s\" Omabox status:\n- gone: deleted on Dropbox, kept here: its local folder still holds entries, such as files Omabox ignores; retry is scheduled\n- ro: deleted on Dropbox, kept here: its local folder still holds entries, such as files Omabox ignores; retry is scheduled\n- ro/f.txt: blocked sync: the system refused to change it here; retry is scheduled\n- ro/g: blocked sync: the system refused to change it here; retry is scheduled\n" ;
+
+\ Two passes while ro/ is read-only, one deciding the deletes and one
+\ leaving them, end with the two refused ones as sync errors.
+: KEPT-AND-REFUSED-PASSES ( str ^run str -- )
+   {: d:str x rec:str :}
+   d [: x rec PASSED COMPLETE ERRORS-IN 2 T=
+      x rec PASSED COMPLETE ERRORS-IN 2 T= ;] x RUN-ARENA @ LOGGED
+   10 STR:COUNT-CHAR 2 T=
+   x BLOCKED-OF VEC:COUNT 4 T=
+   x PENDING-OF VEC:COUNT 0 T=
+   d x STATUS$ KEPT-AND-REFUSED$ T$= ;
+
+: A-KEPT-FOLDER-AND-A-REFUSED-DELETE-SHOW-APART ( ^ARENA:arena -- )
+   {: ar :}
+   s" a kept folder and a refused delete show apart" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   s" apart-listed" ar EMPTY-PAGE  s" apart-again" ar EMPTY-PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x RUN-JOURNAL @ s" dbid:account" s" namespace" s" "
+   JOURNAL-DROPBOX--BINDING:MAKE ar JOURNAL:BIND-DROPBOX-ROOT BOUND-ANY
+   x s" gone" MKDIR-IN  x IGNORED$ s" finder" WRITE-IN
+   x s" ro" MKDIR-IN  x s" ro/g" MKDIR-IN  x s" ro/f.txt" RO-BYTES$ WRITE-IN
+   x s" gone" SEED-DIRECTORY-BASELINE
+   x s" ro" SEED-DIRECTORY-BASELINE  x s" ro/g" SEED-DIRECTORY-BASELINE
+   x s" ro/f.txt" RO-BYTES$ s" rev-kept" ar REMOTE-FILE SEED-BASELINE
+   x s" ro" IN-ROOT {: ro:str :}
+   ro NO-WRITES FS:CHMOD-MODE
+   [: d x rec KEPT-AND-REFUSED-PASSES ;]
+   [: ro FS:MODE-PRIVATE-DIR FS:CHMOD-MODE ;] finally
+   DELETE$ TEST-DROPBOX:CALLS 0 T=
+   d x STEP-GONE ;
+
+\ A name of c, one byte longer than Linux's file systems take.
+256 constant TOO-LONG
+: LONG-NAME ( n ^ARENA:arena -- str )
+   {: c:n ar :}
+   ar TOO-LONG ARENA:ALLOC drop {: p:^ :}
+   TOO-LONG 0 ?do c p i + c! loop
+   p TOO-LONG >str ;
+
+\ a then b, which may outgrow SB.
+: ABUT ( str str ^ARENA:arena -- str )
+   {: a:str b:str ar :}
+   a str> b str> {: p:^ u:n q:^ v:n :}
+   ar u v + ARENA:ALLOC drop {: to:^ :}
+   p to u BYTE-COPY  q to u + v BYTE-COPY
+   to u v + >str ;
+
+\ The status line of the path, held as refused, and its end.
+: LONG-LINE ( str str ^ARENA:arena -- str )
+   {: t:str p:str ar :}
+   t s" - " ar ABUT p ar ABUT
+   s\" : blocked sync: the system refused to change it here; retry is scheduled\n"
+   ar ABUT ;
+
+\ The page's entries: the folder at d, the file i in it and the file f.
+: LONG-ENTRIES ( str str str DROPBOX:hash ^ARENA:arena -- str )
+   {: d:str i:str f:str h:DROPBOX:hash ar :}
+   s" [" SB-RESET d d FOLDER-JSON+ COMMA+ SB$ ar ABUT
+   SB-RESET i i s" rev-in" h FILE-JSON+ COMMA+ SB$ ar ABUT
+   SB-RESET f f s" rev-long" h FILE-JSON+ s" ]" SB-APPEND SB$ ar ABUT ;
+
+\ A pass that ends with the three long paths blocked as refused, logging
+\ lines lines.
+: LONG-HELD ( str ^run str n -- )
+   {: d:str x rec:str lines:n :}
+   d [: x rec PASSED COMPLETE ERRORS-IN 3 T= ;] x RUN-ARENA @ LOGGED
+   10 STR:COUNT-CHAR lines T=
+   x PENDING-OF VEC:COUNT 0 T=
+   x BLOCKED-OF {: held :}
+   held VEC:COUNT 3 T=
+   held VEC:COUNT 0 ?do
+      held i VEC:AT @ HELD-FOR$ s" local-rejected" T$=
+   loop ;
+
+: NAMES-TOO-LONG-BLOCK-ONLY-THEIR-PATHS ( ^ARENA:arena -- )
+   {: ar :}
+   s" names too long block only their paths" T-LABEL
+   TEST-DROPBOX:RESET
+   100 ar LONG-NAME {: dir:str :}  102 ar LONG-NAME {: file:str :}
+   dir s" /in.txt" ar ABUT {: in:str :}
+   s" /" dir ar ABUT s" /" in ar ABUT s" /" file ar ABUT
+   RO-BYTES$ ar IDENTITY ar LONG-ENTRIES s" long-listed" false PAGE
+   s" quiet.txt" s" 01701" SIBLING$ s" long-again" ar LISTED-ALONE
+   s" long-due" ar EMPTY-PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x RUN-JOURNAL @ s" dbid:account" s" namespace" s" "
+   JOURNAL-DROPBOX--BINDING:MAKE ar JOURNAL:BIND-DROPBOX-ROOT BOUND-ANY
+   x s" quiet.txt" SIBLING$ WRITE-IN
+   d x rec 3 LONG-HELD
+   x s" quiet.txt" SIBLING$ s" 01701" ar REMOTE-FILE BASELINE-AT
+   d x rec 0 LONG-HELD
+   x BLOCKS-DUE
+   d x rec 3 LONG-HELD
+   d x STATUS$ s\" Omabox status:\n" dir ar LONG-LINE in ar LONG-LINE
+   file ar LONG-LINE T$=
+   DOWNLOAD$ TEST-DROPBOX:CALLS 0 T=
+   DELETE$ TEST-DROPBOX:CALLS 0 T=
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 1 T=
    d x STEP-GONE ;
 
 : LEAF-JSON+ ( DROPBOX:hash -- )
@@ -8319,7 +8712,11 @@ TYPED-VARIABLE RACED str
    ar REMOTE-DIRECTORY-DELETION-REMOVES-LOCAL-DIRECTORIES-DEEPEST-FIRST
    ar A-DELETED-FOLDER-HOLDING-AN-IGNORED-FILE-IS-KEPT-AND-TRIED-AGAIN
    ar A-KEPT-FOLDER-RENAMED-BY-CASE-STAYS-DELETED-ON-DROPBOX
+   ar A-REFUSED-DELETE-RENAMED-BY-CASE-STAYS-DELETED-ON-DROPBOX
+   ar AN-EDIT-TO-A-FILE-RENAMED-BY-CASE-IS-INSTALLED
    ar A-FOLDER-BELOW-A-NEW-SYMLINK-KEEPS-NO-PLAN
+   ar A-KEPT-FOLDER-AND-A-REFUSED-DELETE-SHOW-APART
+   ar NAMES-TOO-LONG-BLOCK-ONLY-THEIR-PATHS
    ar LOCAL-DIRECTORY-DELETION-REMOVES-DROPBOX-DIRECTORIES-AFTER-THEIR-ENTRIES
    ar LOCAL-DIRECTORY-DELETION-WAITS-FOR-UNSYNCHRONIZED-DROPBOX-ENTRIES
    ar A-STOPPED-FIRST-SYNC-DELETES-NOTHING
@@ -8364,6 +8761,7 @@ TYPED-VARIABLE RACED str
       local-object-in-way OF s" " ENDOF
       remote-object OF s" " ENDOF
       conflict-copy-occupied OF s" " ENDOF
+      local-rejected OF s" " ENDOF
    ;MATCH ;
 
 \ The tag of the plan's remote-rejected block, else empty.
@@ -8890,7 +9288,7 @@ TYPED-VARIABLE STAND-IN-UPLOAD str
    TEST-CLIENT:ACCOUNTED
    [: ar REFRESH-CASES ar STEP-CASES ar PASS-CASES
       ar STALE-CASES ar DOWNLOAD-BLOCKS-CASES ar UPLOADS-CASES
-      ar CONFLICTS-CASES ar RESTRICTED-CASES
+      ar CONFLICTS-CASES ar RESTRICTED-CASES ar REFUSED-DELETES-CASES
       ar EDITS-AND-DIRECTORIES-CASES ar CASE-COLLISION-PASS-CASES
       ar DIRECTORY-COLLISION-CASES ar DIRECTORY-DELETION-CASES
       ar ROOT-AND-EXCLUSIONS-CASES ;]

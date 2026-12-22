@@ -15,6 +15,8 @@
 \ - ONLY-A-KEPT-FOLDER-SHOWS-AS-KEPT: g-kept, a folder's local delete a
 \   local object blocks, shows as kept here; f.txt's install, blocked
 \   alike, shows as blocked.
+\ - A-REFUSED-CHANGE-SHOWS-AS-REFUSED: a folder's local delete and an
+\   install that the system refused show so, alike.
 \ Each case runs in a directory of its own under TMPDIR and removes it;
 \ a refusal's log lines are captured there, checked and removed.
 \ Run from the repository root: hb --load src/attention-test.f </dev/null
@@ -315,7 +317,7 @@ variable CAUSE      \ FS:ERRNO as RENDER left it
    p ATTENTION:E-JOURNAL d ar REFUSED drop {: e:str :}
    e s" absolute-journal-path-sentinel" STR:CONTAINS? TFALSE
    e FIRST-LINE swap
-   s" journal: journal `[Omabox journal]` has unsupported schema version 0; supported version is 14"
+   s" journal: journal `[Omabox journal]` has unsupported schema version 0; supported version is 15"
    STR:ENDS-WITH? TTRUE
    FIRST-LINE swap
    s" attention: could not open the journal read-only" STR:ENDS-WITH? TTRUE
@@ -448,14 +450,20 @@ variable CAUSE      \ FS:ERRNO as RENDER left it
    p ar ATTENTION:RENDER BLOCKED-CONFLICT$ T$=
    d GONE ;
 
-\ p's plan of one operation o, blocked by a local object.
-: OBJECT-BLOCKED ( JOURNAL:journal str MODEL:operation ^ARENA:arena -- )
-   {: j p:str o ar :}
+\ p's plan of one operation o, blocked for why.
+: OP-BLOCKED
+   ( JOURNAL:journal str MODEL:operation MODEL:blockage ^ARENA:arena -- )
+   {: j p:str o why ar :}
    ar OPERATIONS {: ops :}
    o ops VEC:PUSH !
    j p ops ar PLAN JOURNAL-PLAN--RECORD:UNMAKE {: id q planned s :}
-   j id MODEL-BLOCKAGE:LOCAL-OBJECT-IN-WAY 1700000000 ar
-   JOURNAL:BLOCK-PLAN BLOCKED? TTRUE ;
+   j id why 1700000000 ar JOURNAL:BLOCK-PLAN BLOCKED? TTRUE ;
+
+: OBJECT-BLOCKED ( JOURNAL:journal str MODEL:operation ^ARENA:arena -- )
+   MODEL-BLOCKAGE:LOCAL-OBJECT-IN-WAY swap OP-BLOCKED ;
+
+: SYSTEM-REFUSED ( JOURNAL:journal str MODEL:operation ^ARENA:arena -- )
+   MODEL-BLOCKAGE:LOCAL-REJECTED swap OP-BLOCKED ;
 
 : KEPT-FOLDER$ ( -- str )
    s\" Omabox status:\n- f.txt: blocked sync: a local object blocks the download path; retry is scheduled\n- g-kept: deleted on Dropbox, kept here: its local folder still holds entries, such as files Omabox ignores; retry is scheduled\n" ;
@@ -474,6 +482,23 @@ variable CAUSE      \ FS:ERRNO as RENDER left it
    p ar ATTENTION:RENDER KEPT-FOLDER$ T$=
    d GONE ;
 
+: REFUSED-CHANGES$ ( -- str )
+   s\" Omabox status:\n- gone: blocked sync: the system refused to change it here; retry is scheduled\n- n.txt: blocked sync: the system refused to change it here; retry is scheduled\n" ;
+
+: A-REFUSED-CHANGE-SHOWS-AS-REFUSED ( ^ARENA:arena -- )
+   {: ar :}
+   s" A-REFUSED-CHANGE-SHOWS-AS-REFUSED" T-LABEL
+   ar SCRATCH {: d:str :}
+   d s" journal.sqlite3" ar INSIDE {: p:str :}
+   p JOURNAL:OPEN {: j :}
+   j ar BIND
+   j s" gone" MODEL-OPERATION:DELETE-LOCAL-DIRECTORY ar SYSTEM-REFUSED
+   j s" n.txt" s" new-content" s" new-revision" REMOTE
+   MODEL-OPERATION:INSTALL-LOCAL ar SYSTEM-REFUSED
+   j JOURNAL:CLOSE
+   p ar ATTENTION:RENDER REFUSED-CHANGES$ T$=
+   d GONE ;
+
 : CASES ( ^ARENA:arena -- )
    {: ar :}
    ar STATUS-SNAPSHOT-IS-SORTED-AND-OMITS-INTERNAL-VALUES
@@ -482,7 +507,8 @@ variable CAUSE      \ FS:ERRNO as RENDER left it
    ar A-JOURNAL-BELOW-A-FILE-IS-UNINSPECTABLE
    ar ONLY-HELD-FOLDER-DELETIONS-SHOW
    ar A-BLOCKED-NEW-CONFLICT-SHOWS
-   ar ONLY-A-KEPT-FOLDER-SHOWS-AS-KEPT ;
+   ar ONLY-A-KEPT-FOLDER-SHOWS-AS-KEPT
+   ar A-REFUSED-CHANGE-SHOWS-AS-REFUSED ;
 
 : TESTS ( -- )
    T-RESET

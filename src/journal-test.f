@@ -1,4 +1,4 @@
-\ journal-test.f - JOURNAL's open, schema 14, bindings, inventories,
+\ journal-test.f - JOURNAL's open, schema 15, bindings, inventories,
 \ baselines, plans, completions, conflicts, recoveries and upload
 \ sessions on journals under TMPDIR: a new journal's sqlite_master
 \ against src/oracle/schema.tsv as a set, but for the baselines,
@@ -6,10 +6,10 @@
 \ which are migrations/0010.sql's, the upload_sessions table,
 \ migrations/0011.sql's, conflict_blocks, 0012.sql's,
 \ remote_mismatches and remote_shadows, 0013.sql's, and copy_stages,
-\ 0014.sql's, and its user_version 14; versions 1, 7 and 15 refused
-\ unchanged; a schema-10, a schema-11, a schema-12 and a schema-13
-\ journal migrated to 14; src/oracle/journal.sqlite3, a schema-8
-\ journal, migrated to 14 with
+\ 0014.sql's, and its user_version 15; versions 1, 7 and 16 refused
+\ unchanged; a schema-10, a schema-11, a schema-12, a schema-13 and a
+\ schema-14 journal migrated to 15; src/oracle/journal.sqlite3, a
+\ schema-8 journal, migrated to 15 with
 \ its local observations keyed by their
 \ folded paths and its baselines, remote and local observations and
 \ hash cache in typed columns, and, without its
@@ -68,7 +68,7 @@
 \ its src/daemon.rs under their names, which
 \ build each decision the Rust ones ask the planner for as
 \ src/oracle/plan.tsv holds it. Habu opens no
-\ schema-6 file, so the version-six tests start from a schema-14 journal
+\ schema-6 file, so the version-six tests start from a schema-15 journal
 \ holding the row migration 7 leaves for a schema-6 root, birth and
 \ subvolume NULL, and the baseline the Rust tests' version_six_with_root
 \ writes. A copy of the oracle journal with a value MODEL cannot read
@@ -252,7 +252,16 @@ TYPED-VARIABLE SUBJECT-ARENA ^ARENA:arena
    c [: c V13 RUN ;] SQLITE:WITH-TRANSACTION
    c SQLITE:CLOSE ;
 
-\ The oracle journal copied to path and migrated to schema 14, its
+\ The oracle journal copied to path and brought to schema 14 in one
+\ transaction.
+: FOURTEEN-ORACLE ( str -- )
+   {: p:str :}
+   p THIRTEEN-ORACLE
+   p SQLITE:OPEN {: c :}
+   c [: c V14 RUN ;] SQLITE:WITH-TRANSACTION
+   c SQLITE:CLOSE ;
+
+\ The oracle journal copied to path and migrated to schema 15, its
 \ completed work kept.
 : MIGRATED-ORACLE ( str -- )
    {: p:str :}
@@ -458,12 +467,12 @@ TYPED-VARIABLE SUBJECT-ARENA ^ARENA:arena
    BODY BYTES$ t STR:CONTAINS? swap ;
 
 \ The journal's schema is schema.tsv's but for the tables 0010.sql to
-\ 0014.sql define, which are theirs, and its version is 14.
-: SCHEMA-14 ( journal -- )
+\ 0014.sql define, which are theirs, and its version is 15.
+: SCHEMA-15 ( journal -- )
    >CONNECTION {: c :}
    s" src/oracle/schema.tsv" ORACLE
    0 c SCHEMA-SQL [: SCHEMA-ROWS ;] SQLITE:WITH-STATEMENT 22 T=
-   c VERSION 14 T=
+   c VERSION 15 T=
    s" migrations/0011.sql" ORACLE
    c s" SELECT sql FROM sqlite_master
       WHERE type = 'table' AND name = 'upload_sessions'" [: BODY-HOLDS ;]
@@ -917,47 +926,58 @@ variable SCANNED       \ query plan rows that scan the table
    BODY BYTES$ 10 STR:COUNT-CHAR 28 T=
    ar JOURNAL-AT {: d:str p:str :}
    p OPEN {: j :}
-   j SCHEMA-14
+   j SCHEMA-15
    j CLOSE
    d GONE ;
 
 : OTHER-VERSIONS-ARE-REFUSED-UNCHANGED ( ^ARENA:arena -- )
    {: ar :}
-   s" versions 1, 7 and 15 are refused unchanged" T-LABEL
+   s" versions 1, 7 and 16 are refused unchanged" T-LABEL
    1 ar REFUSED
    7 ar REFUSED
-   15 ar REFUSED ;
+   16 ar REFUSED ;
 
 : SCHEMA-11-JOURNAL-IS-MIGRATED ( ^ARENA:arena -- )
    {: ar :}
-   s" a schema-11 journal migrates to schema 14" T-LABEL
+   s" a schema-11 journal migrates to schema 15" T-LABEL
    ar JOURNAL-AT {: d:str p:str :}
    p ELEVEN-ORACLE
    p VERSION-AT 11 T=
    p OPEN {: j :}
-   j SCHEMA-14
+   j SCHEMA-15
    j CLOSE
    d GONE ;
 
 : SCHEMA-12-JOURNAL-IS-MIGRATED ( ^ARENA:arena -- )
    {: ar :}
-   s" a schema-12 journal migrates to schema 14" T-LABEL
+   s" a schema-12 journal migrates to schema 15" T-LABEL
    ar JOURNAL-AT {: d:str p:str :}
    p TWELVE-ORACLE
    p VERSION-AT 12 T=
    p OPEN {: j :}
-   j SCHEMA-14
+   j SCHEMA-15
    j CLOSE
    d GONE ;
 
 : SCHEMA-13-JOURNAL-IS-MIGRATED ( ^ARENA:arena -- )
    {: ar :}
-   s" a schema-13 journal migrates to schema 14" T-LABEL
+   s" a schema-13 journal migrates to schema 15" T-LABEL
    ar JOURNAL-AT {: d:str p:str :}
    p THIRTEEN-ORACLE
    p VERSION-AT 13 T=
    p OPEN {: j :}
-   j SCHEMA-14
+   j SCHEMA-15
+   j CLOSE
+   d GONE ;
+
+: SCHEMA-14-JOURNAL-IS-MIGRATED ( ^ARENA:arena -- )
+   {: ar :}
+   s" a schema-14 journal migrates to schema 15" T-LABEL
+   ar JOURNAL-AT {: d:str p:str :}
+   p FOURTEEN-ORACLE
+   p VERSION-AT 14 T=
+   p OPEN {: j :}
+   j SCHEMA-15
    j CLOSE
    d GONE ;
 
@@ -1020,11 +1040,11 @@ variable SCANNED       \ query plan rows that scan the table
 
 : ORACLE-JOURNAL-IS-MIGRATED ( ^ARENA:arena -- )
    {: ar :}
-   s" the oracle journal migrates to schema 14" T-LABEL
+   s" the oracle journal migrates to schema 15" T-LABEL
    ar JOURNAL-AT {: d:str p:str :}
    s" src/oracle/journal.sqlite3" p FS:COPY-FILE-STREAM
    p OPEN {: j :}
-   j SCHEMA-14
+   j SCHEMA-15
    j s" Docs" DISPLAY ar BASELINE MODEL-BASELINE:DIRECTORY
    BASELINE-HELD? TTRUE
    j s" Docs/A.txt" DISPLAY ar BASELINE ORACLE-FILE BASELINE-HELD? TTRUE
@@ -1382,7 +1402,7 @@ variable SEEN          \ FS:ERRNO as OPEN's throw left it
    ( ^ARENA:arena -- )
    {: ar :}
    s" journal_rejects_newer_schema_without_changing_its_version" T-LABEL
-   15 ar REFUSED ;
+   16 ar REFUSED ;
 
 : JOURNAL-SCHEMA-AND-PAYLOAD-COLUMNS-ARE-NOT-SECRET-BEARING
    ( ^ARENA:arena -- )
@@ -3988,6 +4008,7 @@ TYPED-VARIABLE FINALS ^VEC:vector<operation-baseline>
       local-object-in-way OF s" LocalObjectInWay" at PUT ENDOF
       remote-object OF s" RemoteObject" at PUT ENDOF
       conflict-copy-occupied OF s" ConflictCopyOccupied" at PUT ENDOF
+      local-rejected OF s" LocalRejected" at PUT ENDOF
    ;MATCH ;
 
 : BLOCKED-DEBUG ( MODEL:blockage n n -- n )
@@ -4475,7 +4496,7 @@ variable CRAFT
 : KEPT ( -- MODEL:baseline )
    s" kept" s" rev-kept" REMOTE-FILE MODEL-BASELINE:PRESENT ;
 
-\ A schema-14 journal holding a schema-6 root's row, as migration 7
+\ A schema-15 journal holding a schema-6 root's row, as migration 7
 \ copies it, and the baseline version_six_with_root writes.
 : LEGACY ( str ^ARENA:arena -- )
    {: p:str ar :}
@@ -4520,7 +4541,7 @@ variable CRAFT
    r ar LOCAL-ROOT-BINDING LEGACY-ROOT RECORD-HELD? TTRUE
    r CLOSE
    p OPEN {: j :}
-   j >CONNECTION VERSION 14 T=
+   j >CONNECTION VERSION 15 T=
    j ar LOCAL-ROOT-BINDING LEGACY-ROOT RECORD-HELD? TTRUE
    s" observed.txt" 10 ar LOCAL-HASH {: hash :}
    j LEGACY-ROOT >BINDING OBSERVED ar ONE-LOCAL hash ar ONE-HASH
@@ -5684,14 +5705,14 @@ TYPED-VARIABLE HELD-OPERATION operation-id
    d GONE ;
 
 \ A schema-10 journal gains the empty upload session table.
-: A-SCHEMA-10-JOURNAL-MIGRATES-TO-14 ( ^ARENA:arena -- )
+: A-SCHEMA-10-JOURNAL-MIGRATES-TO-15 ( ^ARENA:arena -- )
    {: ar :}
-   s" a schema-10 journal migrates to schema 14" T-LABEL
+   s" a schema-10 journal migrates to schema 15" T-LABEL
    ar JOURNAL-AT {: d:str p:str :}
    p TEN-ORACLE
    p VERSION-AT 10 T=
    p OPEN {: j :}
-   j SCHEMA-14
+   j SCHEMA-15
    j SESSION-ROWS 0 T=
    j CLOSE
    d GONE ;
@@ -5777,7 +5798,7 @@ TYPED-VARIABLE HELD-OPERATION operation-id
       VALUES (CAST('Old/Gone.txt' AS BLOB), '\"Absent\"',
          CAST('old/gone.txt' AS BLOB))" p PLANT-AT
    p OPEN {: j :}
-   j >CONNECTION VERSION 14 T=
+   j >CONNECTION VERSION 15 T=
    j s" Docs" DISPLAY ar BASELINE MODEL-BASELINE:DIRECTORY
    BASELINE-HELD? TTRUE
    j s" Docs/A.txt" DISPLAY ar BASELINE ORACLE-FILE BASELINE-HELD? TTRUE
@@ -5844,7 +5865,7 @@ TYPED-VARIABLE HELD-OPERATION operation-id
    p NINE-ORACLE
    EVERY-REMOTE-KIND p PLANT-AT
    p OPEN {: j :}
-   j >CONNECTION VERSION 14 T=
+   j >CONNECTION VERSION 15 T=
    j ar REMOTE-INVENTORY JOURNAL-REMOTE--INVENTORY:UNMAKE {: cur v :}
    v VEC:COUNT 8 T=
    v ar ORACLE-REMOTES? TTRUE
@@ -5922,7 +5943,7 @@ TYPED-VARIABLE HELD-OPERATION operation-id
    p NINE-ORACLE
    EVERY-LOCAL-KIND p PLANT-AT
    p OPEN {: j :}
-   j >CONNECTION VERSION 14 T=
+   j >CONNECTION VERSION 15 T=
    j ar LOCAL-INVENTORY ar MIGRATED-LOCALS LOCAL-RECORDS= TTRUE
    s" Future" MODEL-UNKNOWN--REASON:INCOMPLETE UNKNOWN-AT {: f :}
    j s" future" ar CANONICAL ar LOCAL-AT f LOCAL-IS? TTRUE
@@ -6001,7 +6022,7 @@ TYPED-VARIABLE HELD-OPERATION operation-id
    p NINE-ORACLE
    EVERY-HASH-KIND p PLANT-AT
    p OPEN {: j :}
-   j >CONNECTION VERSION 14 T=
+   j >CONNECTION VERSION 15 T=
    j >CONNECTION s" SELECT count(*) FROM local_hash_cache" QUERY-INT
    3 T=
    j ar HASHES-MIGRATED
@@ -6417,6 +6438,7 @@ TYPED-VARIABLE HELD-OPERATION operation-id
    ar SCHEMA-11-JOURNAL-IS-MIGRATED
    ar SCHEMA-12-JOURNAL-IS-MIGRATED
    ar SCHEMA-13-JOURNAL-IS-MIGRATED
+   ar SCHEMA-14-JOURNAL-IS-MIGRATED
    ar FAILED-MIGRATION-LEAVES-SCHEMA-8
    ar WRITABLE-JOURNAL-CREATES-OWNER-ONLY-DATABASE
    ar READ-ONLY-JOURNAL-PRESERVES-EXISTING-PERMISSIONS
@@ -6544,7 +6566,7 @@ TYPED-VARIABLE HELD-OPERATION operation-id
    ar ACTIVATION-PURGES-THE-PRIOR-ROOTS-COPY-STAGES
    ar PRUNING-REMOVES-THE-OPERATIONS-UPLOAD-SESSION
    ar BLOCKING-AND-UNBLOCKING-KEEP-THE-UPLOAD-SESSION
-   ar A-SCHEMA-10-JOURNAL-MIGRATES-TO-14 ;
+   ar A-SCHEMA-10-JOURNAL-MIGRATES-TO-15 ;
 
 
 : TESTS ( -- )

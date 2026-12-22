@@ -192,6 +192,8 @@ STRUCTURE remote-record
 
 \ Why a path waits until its cause is retried or cleared (`block-` is an
 \ atom prefix, no family's name); error-tag is Dropbox's, status HTTP's.
+\ local-rejected, which the Rust version has none of: the system refused
+\ the change here, by permission, attribute or mount.
 ENUM blockage
    VARIANT unsupported-file-size ;VARIANT
    VARIANT remote-rejected FIELD error-tag str ;VARIANT
@@ -201,6 +203,7 @@ ENUM blockage
    VARIANT local-object-in-way ;VARIANT
    VARIANT remote-object ;VARIANT
    VARIANT conflict-copy-occupied ;VARIANT
+   VARIANT local-rejected ;VARIANT
 ;ENUM
 
 ENUM decision
@@ -763,6 +766,7 @@ private
       5 of s" LocalObjectInWay" endof
       6 of s" RemoteObject" endof
       7 of s" ConflictCopyOccupied" endof
+      8 of s" LocalRejected" endof
       s" " swap
    endcase ;
 
@@ -892,6 +896,7 @@ public
       local-object-in-way OF w 5 UNIT-BLOCKAGE+ ENDOF
       remote-object OF w 6 UNIT-BLOCKAGE+ ENDOF
       conflict-copy-occupied OF w 7 UNIT-BLOCKAGE+ ENDOF
+      local-rejected OF w 8 UNIT-BLOCKAGE+ ENDOF
    ;MATCH ;
 
 
@@ -1052,7 +1057,8 @@ private
       4 of MODEL-BLOCKAGE:STAGE-OCCUPIED endof
       5 of MODEL-BLOCKAGE:LOCAL-OBJECT-IN-WAY endof
       6 of MODEL-BLOCKAGE:REMOTE-OBJECT endof
-      MODEL-BLOCKAGE:CONFLICT-COPY-OCCUPIED swap
+      7 of MODEL-BLOCKAGE:CONFLICT-COPY-OCCUPIED endof
+      MODEL-BLOCKAGE:LOCAL-REJECTED swap
    endcase ;
 
 : READ-BLOCKAGE ( JSON:value ^ARENA:arena -- blockage )

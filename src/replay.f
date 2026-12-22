@@ -7,12 +7,14 @@
 \ retention of legacy recovery payloads, each Dropbox mutation's
 \ outcome, and the remote replay that records it. A LOCAL call
 \ whose failures REPLAY converts into outcomes runs under
-\ LOCAL:WITH-CONVERTS, so nothing logs those; any other LOCAL, JOURNAL or
-\ DROPBOX failure passes up with its own code, which that library
-\ logged where it saw it. A mutation Dropbox rejects for its path is
-\ logged once with its tag, and a download blocked for its path once
-\ with its reason. A Dropbox answer that ends the pass, not one path's
-\ verdict, is kept in the link and thrown as E-DROPBOX. A journal
+\ LOCAL:WITH-CONVERTS, so nothing logs those; a plan's local operation
+\ that the system refuses for its path blocks the plan, once LOCAL has
+\ logged it, with the owners and modes where permission was denied. Any
+\ other LOCAL, JOURNAL or DROPBOX failure passes up with its own code,
+\ which that library logged where it saw it. A mutation Dropbox rejects
+\ for its path is logged once with its tag, and a download blocked for its
+\ path once with its reason. A Dropbox answer that ends the pass, not one
+\ path's verdict, is kept in the link and thrown as E-DROPBOX. A journal
 \ answer the replay contract refuses is logged once with the Rust
 \ version's text, naming the plan's path, then thrown as
 \ E-INVALID-STATE. A failed retention or upload-stage syscall is logged
@@ -37,6 +39,7 @@ require src/lib/vector.f
 require src/lib/fs.f
 require src/lib/fs-anchored.f
 require src/lib/fd.f
+require src/lib/ffi-abi.f
 require src/lib/fsm.f
 require src/lib/time.f
 require src/dropbox.f
@@ -669,7 +672,7 @@ public
 
 \ Rust's local_object_blocks_replay, of a code and its errno: an object
 \ at the path that replay cannot act on blocks the plan, or retires a
-\ directory's delete; any other failure passes up.
+\ directory's delete.
 : LOCAL-OBJECT? ( n n -- bool )
    {: code:n e:n :}
    code LOCAL:E-UNSUPPORTED = if true exit then
@@ -678,10 +681,87 @@ public
 
 private
 
-: LOCAL-OBJECT ( ^pass n -- apply-event )
-   {: r code:n :}
-   code FS:ERRNO LOCAL-OBJECT? 0= if code throw then
-   r RUN-PATH REPLAY-REPLAY--BLOCKED:LOCAL-OBJECT r BLOCKED ;
+PROCESS-SYMBOLS
+FUNCTION: FACCESSAT faccessat ( n ^u8 n n -- i32 ) ;FUNCTION
+
+\ Linux's EBUSY and EROFS (asm-generic/errno-base.h), and access's W_OK
+\ with X_OK, what changing a directory's names takes.
+16 constant EBUSY
+30 constant EROFS
+3 constant CHANGE-OK
+create ROOT-Z $2E c, 0 c,
+
+\ Whether the system lets Omabox change the names in the open root, on a
+\ file system that is not read-only.
+: ROOT-OPEN? ( fd -- bool )
+   FD>N ROOT-Z CHANGE-OK 0 FACCESSAT 0= ;
+
+\ Whether the system refused a change for its path: by permission, by an
+\ attribute, for its name's length, or by a mount in use or read-only below
+\ a root that takes changes itself. A root that takes none refuses every
+\ path.
+: REFUSED? ( fd n n -- bool )
+   {: root:fd code:n e:n :}
+   code LOCAL:E-UNREADABLE = if true exit then
+   code LOCAL:E-IO <> if false exit then
+   e FS:EACCES = e FS:EPERM = or e EBUSY = or e EROFS = or
+   e FS:ENAMETOOLONG = or
+   0= if false exit then
+   root ROOT-OPEN? ;
+
+\ Whether a scan would find the run's file where the refused operation
+\ found it. An operation that moves its file aside may have stopped there:
+\ blocked, the scan would read the file as deleted here.
+: UNMOVED? ( ^pass bool -- bool )
+   {: r moves:bool :}
+   moves 0= if true exit then
+   r PASS-ROOT @ r RUN-TARGET LOCAL:ENTRY-EXISTS-AT ;
+
+: LATER ( -- n ) epoch-seconds JOURNAL:BLOCK-RETRY-SECONDS + ;
+
+\ An oversize stage is never retried: waiting does not shrink it.
+: RETRY-AT ( MODEL:blockage -- n )
+   MATCH MODEL:blockage
+      unsupported-file-size OF MEM-MAX-N ENDOF
+      remote-rejected OF drop LATER ENDOF
+      download-unavailable OF drop LATER ENDOF
+      download-verification-failed OF LATER ENDOF
+      stage-occupied OF LATER ENDOF
+      local-object-in-way OF LATER ENDOF
+      remote-object OF LATER ENDOF
+      conflict-copy-occupied OF LATER ENDOF
+      local-rejected OF LATER ENDOF
+   ;MATCH ;
+
+: LOST ( MODEL:path -- )
+   s" mutation blocker lost its owning plan" INVALID ;
+
+\ Rust's block_durably: the plan is held until its retry time.
+: BLOCK-DURABLY ( MODEL:blockage ^pass -- replay-blocked )
+   {: why r :}
+   r PASS-JOURNAL @ r PASS-PLAN @ PLAN-ID why why RETRY-AT
+   r PASS-ARENA @ JOURNAL:BLOCK-PLAN
+   MATCH JOURNAL:plan-block
+      blocked OF
+         r RUN-PATH why REPLAY-REPLAY--BLOCKED:DURABLE-PLAN
+      ENDOF
+      already-completed OF r RUN-PATH LOST ENDOF
+      not-found OF r RUN-PATH LOST ENDOF
+   ;MATCH ;
+
+\ What the run's operation comes to when it threw code: an object replay
+\ cannot act on blocks its plan, and so does a refusal of the system's for
+\ its path, until its retry time; any other code passes up. moves: the
+\ operation first moves its file aside.
+: NOT-APPLIED ( ^pass n bool -- apply-event )
+   {: r code:n moves:bool :}
+   FS:ERRNO {: e:n :}
+   code e LOCAL-OBJECT? if
+      r RUN-PATH REPLAY-REPLAY--BLOCKED:LOCAL-OBJECT r BLOCKED exit
+   then
+   r PASS-ROOT @ code e REFUSED? if r moves UNMOVED? else false then
+   0= if e FS:CAUSE! code throw then
+   MODEL-BLOCKAGE:LOCAL-REJECTED r BLOCK-DURABLY r BLOCKED ;
 
 : REMOTE ( ^pass -- apply-event )
    {: r :}
@@ -713,7 +793,7 @@ private
    [: DROP-MADE [: r PASS-ROOT @ r RUN-TARGET LOCAL:CREATE-DIRECTORY-AT ;]
       ['] LOCAL-OBJECT? LOCAL:WITH-CONVERTS ;] catch {: code:n :}
    code 0= if r MADE exit then
-   drop r code LOCAL-OBJECT ;
+   drop r code false NOT-APPLIED ;
 
 \ An occupied directory blocks its plan: a scan never sees the entries it
 \ ignores, so a fresh one would plan the same removal again.
@@ -729,16 +809,17 @@ private
       fresh-observation OF r STALE ENDOF
    ;MATCH ;
 
-\ Only an occupied directory blocks its plan: an object on the way to it
-\ retires the plan, as the next scan reads the path as unknown or absent.
+\ An occupied directory blocks its plan, and so does a refusal of the
+\ system's. An object on the way to it retires the plan, as the next scan
+\ reads the path as unknown or absent.
 : DELETE-DIRECTORY ( ^pass -- apply-event )
    {: r :}
    LOCAL-DELETE--DIRECTORY--OUTCOME:DELETED
    [: DROP-REMOVED [: r PASS-ROOT @ r RUN-TARGET LOCAL:DELETE-DIRECTORY-AT ;]
       ['] LOCAL-OBJECT? LOCAL:WITH-CONVERTS ;] catch {: code:n :}
    code 0= if r REMOVED exit then
-   drop code FS:ERRNO LOCAL-OBJECT? 0= if code throw then
-   r STALE ;
+   drop code FS:ERRNO LOCAL-OBJECT? if r STALE exit then
+   r code false NOT-APPLIED ;
 
 : CHANGED ( option<DROPBOX:hash> ^pass -- apply-event )
    {: actual r :}
@@ -771,6 +852,12 @@ private
       precondition-changed OF r CHANGED ENDOF
    ;MATCH ;
 
+: CONTENT? ( option<DROPBOX:hash> -- bool )
+   MATCH option
+      none OF false ENDOF
+      some OF drop true ENDOF
+   ;MATCH ;
+
 \ Installs src's verified download while the target holds
 \ expected, or is absent when expected is none.
 : INSTALL
@@ -782,7 +869,7 @@ private
          r PASS-ARENA @ LOCAL:INSTALL-DOWNLOAD-AT ;]
       ['] LOCAL-OBJECT? LOCAL:WITH-CONVERTS ;] catch {: code:n :}
    code 0= if src r INSTALLED exit then
-   drop r code LOCAL-OBJECT ;
+   drop r code expected CONTENT? NOT-APPLIED ;
 
 : DELETED ( LOCAL:delete-outcome ^pass -- apply-event )
    {: r :}
@@ -799,7 +886,7 @@ private
          r PASS-ARENA @ LOCAL:DELETE-LOCAL-AT ;]
       ['] LOCAL-OBJECT? LOCAL:WITH-CONVERTS ;] catch {: code:n :}
    code 0= if r DELETED exit then
-   drop r code LOCAL-OBJECT ;
+   drop r code true NOT-APPLIED ;
 
 \ The run's operation completes at once, counted; the plan stays
 \ pending.
@@ -1805,6 +1892,7 @@ private
       conflict-copy-occupied OF
          s" conflict_copy_occupied" LOG:TEXT+
       ENDOF
+      local-rejected OF s" local_rejected" LOG:TEXT+ ENDOF
    ;MATCH ;
 
 public
@@ -2154,37 +2242,6 @@ private
    r RUN-TARGET LOG:TEXT+ s" `: " LOG:TEXT+
    why REJECTION-TAG LOG:TEXT+ LOG:;LINE
    r RUN-PATH why REPLAY-REPLAY--BLOCKED:SYNC-ERROR r BLOCKED ;
-
-: LATER ( -- n ) epoch-seconds JOURNAL:BLOCK-RETRY-SECONDS + ;
-
-\ An oversize stage is never retried: waiting does not shrink it.
-: RETRY-AT ( MODEL:blockage -- n )
-   MATCH MODEL:blockage
-      unsupported-file-size OF MEM-MAX-N ENDOF
-      remote-rejected OF drop LATER ENDOF
-      download-unavailable OF drop LATER ENDOF
-      download-verification-failed OF LATER ENDOF
-      stage-occupied OF LATER ENDOF
-      local-object-in-way OF LATER ENDOF
-      remote-object OF LATER ENDOF
-      conflict-copy-occupied OF LATER ENDOF
-   ;MATCH ;
-
-: LOST ( MODEL:path -- )
-   s" mutation blocker lost its owning plan" INVALID ;
-
-\ Rust's block_durably: the plan is held until its retry time.
-: BLOCK-DURABLY ( MODEL:blockage ^pass -- replay-blocked )
-   {: why r :}
-   r PASS-JOURNAL @ r PASS-PLAN @ PLAN-ID why why RETRY-AT
-   r PASS-ARENA @ JOURNAL:BLOCK-PLAN
-   MATCH JOURNAL:plan-block
-      blocked OF
-         r RUN-PATH why REPLAY-REPLAY--BLOCKED:DURABLE-PLAN
-      ENDOF
-      already-completed OF r RUN-PATH LOST ENDOF
-      not-found OF r RUN-PATH LOST ENDOF
-   ;MATCH ;
 
 : REMOTE-REJECTED ( mutation-rejection -- MODEL:blockage )
    REJECTION-TAG MODEL-BLOCKAGE:REMOTE-REJECTED ;

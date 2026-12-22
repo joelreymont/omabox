@@ -3563,6 +3563,7 @@ ENUM live-step held superseded fresh root-changed ;ENUM
       local-object-in-way OF false ENDOF
       remote-object OF false ENDOF
       conflict-copy-occupied OF true ENDOF
+      local-rejected OF false ENDOF
    ;MATCH ;
 
 \ A plan blocked on a taken copy or stage place before its retry time.
@@ -3670,13 +3671,29 @@ ENUM live-step held superseded fresh root-changed ;ENUM
       unblocked OF ENDOF
    ;MATCH ;
 
-\ Whether the plan is a folder's local delete at another spelling than the
-\ scan's, where its rmdir would find nothing.
+\ Whether the operation changes an entry the scan found, which it looks
+\ for at its plan's spelling.
+: FINDS-LOCAL? ( MODEL:operation -- bool )
+   MATCH MODEL:operation
+      create-local-directory OF false ENDOF
+      create-remote-directory OF false ENDOF
+      delete-local-directory OF true ENDOF
+      delete-remote-directory OF false ENDOF
+      create-remote OF drop false ENDOF
+      install-local OF drop false ENDOF
+      preserve-local OF drop false ENDOF
+      replace-local OF 2drop true ENDOF
+      delete-local OF drop true ENDOF
+      preserve-remote OF drop false ENDOF
+      replace-remote OF 2drop false ENDOF
+      delete-remote OF drop false ENDOF
+   ;MATCH ;
+
+\ Whether the plan changes a local entry at another spelling than the
+\ scan's, where it would find nothing.
 : RESPELLED? ( JOURNAL:plan-record MODEL:path MODEL:operation -- bool )
    {: plan path op :}
-   op MODEL-OPERATION:DELETE-LOCAL-DIRECTORY MODEL:OPERATION= 0= if
-      false exit
-   then
+   op FINDS-LOCAL? 0= if false exit then
    plan path PATH-PLAN? 0= ;
 
 \ A live plan whose remaining operations are the decision's is kept,

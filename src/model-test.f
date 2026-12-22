@@ -5,8 +5,9 @@
 \ equality words on one equal and one unequal pair, and the observation,
 \ fingerprint and record ones on values that differ in one field or
 \ variant; each display word on every variant against model.rs's text;
-\ every line of src/oracle/json.tsv through the JSON writers and the
-\ readers that remain, and the readers' acceptance and refusals.
+\ every line of src/oracle/json.tsv, and LocalRejected, which Rust has
+\ not, through the JSON writers and the readers that remain, and the
+\ readers' acceptance and refusals.
 \ Run from the repository root: hb --load src/model-test.f </dev/null
 require src/lib/arena.f
 require src/lib/string.f
@@ -516,6 +517,7 @@ TYPED-VARIABLE W JSON:writer
    v s" LocalObjectInWay" STR:= if
       MODEL-BLOCKAGE:LOCAL-OBJECT-IN-WAY exit then
    v s" RemoteObject" STR:= if MODEL-BLOCKAGE:REMOTE-OBJECT exit then
+   v s" LocalRejected" STR:= if MODEL-BLOCKAGE:LOCAL-REJECTED exit then
    MODEL-BLOCKAGE:CONFLICT-COPY-OCCUPIED ;
 
 \ One line's checks: its variant label, whether it is an .escapes line,
@@ -589,6 +591,11 @@ TYPED-VARIABLE W JSON:writer
    line STR:len 0= if t next RECURSE exit then
    line JSON-LINE
    t next RECURSE 1+ ;
+
+\ The one blockage the Rust version does not write.
+: LOCAL-REJECTED-CASE ( -- )
+   s" LocalRejected" T-LABEL
+   s" LocalRejected" false s\" \"LocalRejected\"" BLOCKAGE-LINE ;
 
 : JSON-CASE ( -- )
    s" json.tsv" T-LABEL
@@ -689,7 +696,7 @@ TYPED-VARIABLE W JSON:writer
    UNKNOWN-TEXT-CASE
    s" OPERATION$" T-LABEL DIRECTORY-TEXT-CASE FILE-TEXT-CASE
    CONFLICT-TEXT-CASE
-   JSON-CASE ACCEPTED-CASE REFUSED-CASE ;
+   JSON-CASE LOCAL-REJECTED-CASE ACCEPTED-CASE REFUSED-CASE ;
 
 public
 

@@ -54,15 +54,15 @@ overflows or it refuses, and hourly.
 | `PLANNER` | `PLAN`, a decision table | `planner.rs` |
 | `CONFIG` | paths, `config.toml`, the instance lock | `config.rs` |
 | `STATUS` | `status.json`, rewritten every 20 s by its own task | `runtime_status.rs` |
-| `JOURNAL` | schema 14; a listing publishes in one transaction | `journal.rs` |
+| `JOURNAL` | schema 15; a listing publishes in one transaction | `journal.rs` |
 | `LOCAL` | scan, hash, stage, install, guarded delete | `local.rs` |
 | `AUTH` | the credential record, PKCE | `auth.rs` |
 | `REPLAY` | pending plans: intent, guard, effect, complete | `recovery.rs` |
 | `RECONCILE` | `PASS`: list, scan, plan, replay, download | `reconcile.rs` |
 | `DAEMON` | `RUN`, and one table of failure dispositions | `daemon.rs` |
 
-- **Journal.** Opens schema 14, creates it from `migrations/` or migrates
-  schemas 8 to 13 to it; refuses every other version. It keys local observations by
+- **Journal.** Opens schema 15, creates it from `migrations/` or migrates
+  schemas 8 to 14 to it; refuses every other version. It keys local observations by
   canonical path, as the user chose on 2026-11-18, and holds baselines,
   observations and the hash cache in typed columns; the Rust version cannot
   open it.
@@ -95,9 +95,18 @@ overflows or it refuses, and hourly.
   each listing batch has an arena of its own, reset when it ends, so a pass's
   memory does not grow with the tree.
 - **Failures.** A path's failure becomes its plan's block at the call that
-  meets it; a transport, journal or root failure ends the pass, and so does a
-  local write the system denies, once `LOCAL` has logged the directory that
-  denies it and why. One word, `REPLAY:DOWNLOAD-BLOCKAGE`, classifies every
+  meets it; a transport, journal or root failure ends the pass. A plan's
+  local delete, new folder or install that the system refuses for its path
+  (no permission, an immutable entry, a name too long, a mount in use or
+  read-only below the root) blocks that plan as `local-rejected`, a sync error
+  tried again as any block is, once `LOCAL` has logged the refusal, with the
+  directory that denies it where permission was denied.
+  Such a refusal ends the pass when the root itself takes no changes, and when
+  a delete or replacement no longer finds its file where the plan has it: it
+  may have stopped with the file moved aside, which a scan would read as
+  deleted here. A download's stage, a conflict copy and a rename of a case
+  variant or to a copy name still end the pass when the system refuses them.
+  One word, `REPLAY:DOWNLOAD-BLOCKAGE`, classifies every
   Dropbox answer that fails a download. One table maps each code and
   `DROPBOX:reply` to a disposition and status text.
 - **Machines.** `RECONCILE:PASS`, its listing and each download, a

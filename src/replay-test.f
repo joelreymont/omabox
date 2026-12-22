@@ -832,6 +832,7 @@ $140 constant MODE-NO-WRITE
       local-object-in-way OF s" other" ENDOF
       remote-object OF s" other" ENDOF
       conflict-copy-occupied OF s" conflict-copy-occupied" ENDOF
+      local-rejected OF s" other" ENDOF
    ;MATCH ;
 
 \ The outcome's variant, and a blocked one's reason, else empty.
@@ -1064,6 +1065,7 @@ $140 constant MODE-NO-WRITE
       local-object-in-way OF s" local-object-in-way" ENDOF
       remote-object OF s" remote-object" ENDOF
       conflict-copy-occupied OF s" conflict-copy-occupied" ENDOF
+      local-rejected OF s" local-rejected" ENDOF
    ;MATCH ;
 
 : STATUS-OF ( MODEL:blockage -- n )
@@ -1076,6 +1078,7 @@ $140 constant MODE-NO-WRITE
       local-object-in-way OF 0 ENDOF
       remote-object OF 0 ENDOF
       conflict-copy-occupied OF 0 ENDOF
+      local-rejected OF 0 ENDOF
    ;MATCH ;
 
 \ A blockage's variant and an unavailable download's status; none is

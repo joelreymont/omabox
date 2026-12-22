@@ -1,10 +1,10 @@
-\ journal.f - package JOURNAL: the sync journal, a SQLite file at schema 14
+\ journal.f - package JOURNAL: the sync journal, a SQLite file at schema 15
 \ (rust src/journal.rs at schema 8), and the Dropbox account and local root
 \ it is bound to. OPEN makes the file 0600 without following a link,
-\ creates schema 14 in a new one and migrates schema 8 to 13 to it, each
+\ creates schema 15 in a new one and migrates schema 8 to 14 to it, each
 \ in one transaction, from migrations/, whose texts this file lays in the
-\ program as it loads; any version but 0 and 8 to 14 is refused
-\ unchanged, and OPEN-READ refuses any but 14. A SQLite failure is
+\ program as it loads; any version but 0 and 8 to 15 is refused
+\ unchanged, and OPEN-READ refuses any but 15. A SQLite failure is
 \ SQLITE's throw, passed up unchanged. JOURNAL's own failures are logged
 \ once with the Rust version's text, then thrown as its codes. E-FILE,
 \ E-DISK-FULL and E-ROOT leave the host errno in FS:ERRNO, 0 where there
@@ -136,7 +136,7 @@ ENUM local-root-activation
 
 private
 
-14 constant SCHEMA
+15 constant SCHEMA
 5000 constant BUSY-MS
 $180 constant MODE-OWNER            \ 0600
 $1FF constant MODE-BITS
@@ -231,6 +231,7 @@ s" migrations/0011.sql" create V11 LAY
 s" migrations/0012.sql" create V12 LAY
 s" migrations/0013.sql" create V13 LAY
 s" migrations/0014.sql" create V14 LAY
+s" migrations/0015.sql" create V15 LAY
 
 : TEXT ( ^n -- str )
    {: p:^n :}
@@ -479,8 +480,8 @@ private
    c MIGRATE-BLOCKED-PLANS
    c V7 RUN  c V8 RUN ;
 
-\ Schema v, 0 or 8 to 13, brought to SCHEMA by each migration it lacks;
-\ 0011.sql to 0014.sql each set the version.
+\ Schema v, 0 or 8 to 14, brought to SCHEMA by each migration it lacks;
+\ 0011.sql to 0015.sql each set the version.
 : MIGRATE ( SQLITE:connection n -- )
    {: c v :}
    v 0= if c CREATE-SCHEMA then
@@ -489,7 +490,8 @@ private
    v 11 < if c V11 RUN then
    v 12 < if c V12 RUN then
    v 13 < if c V13 RUN then
-   c V14 RUN ;
+   v 14 < if c V14 RUN then
+   c V15 RUN ;
 
 : WRITABLE ( journal -- )
    {: j :}
@@ -499,7 +501,7 @@ private
    s" restrict journal permissions" j >PATH FILE-IO
    c VERSION {: v :}
    v 0<> v 8 <> and v 9 <> and v 10 <> and v 11 <> and v 12 <> and
-   v 13 <> and v SCHEMA <> and if
+   v 13 <> and v 14 <> and v SCHEMA <> and if
       j >PATH v UNSUPPORTED
    then
    j CONFIGURE-WRITABLE
@@ -588,14 +590,14 @@ private
 
 public
 
-\ The journal at path: schema 14 created in a new or empty file or migrated
-\ from 8 to 13, completed work pruned; any other version refused unchanged.
+\ The journal at path: schema 15 created in a new or empty file or migrated
+\ from 8 to 14, completed work pruned; any other version refused unchanged.
 : OPEN ( str -- journal )
    {: path:str :}
    path OWNER-ONLY
    path SQLITE:OPEN path JOURNAL-MAKE [: READY ;] SET-UP ;
 
-\ The schema-14 journal at path, never created or changed. Its log lines
+\ The schema-15 journal at path, never created or changed. Its log lines
 \ name it `[Omabox journal]`, as Rust's status redacts the path.
 : OPEN-READ ( str -- journal )
    {: path:str :}
