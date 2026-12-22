@@ -128,6 +128,15 @@ overflows or it refuses, and hourly.
   it, for that pass, unplanned, and so does a replayed conflict's remote copy
   whose download fails for its path. An upload Dropbox refuses for a content
   hash mismatch blocks its path too, where Rust ends the pass.
+- **A listing is taken as current.** An older entry of a path listed without
+  the newer one would put an old version back here, or delete a file made
+  again. That takes two lists in a row that lag Omabox's own finished
+  changes, or one stale full listing: a list always comes between two changes
+  of one path. Dropbox's staff say that listing has no such delay (their
+  forum's comment 271393), though no document promises it, and the next list
+  brings the newer version. Asking Dropbox about each path before each local
+  change would double a first sync's requests; if a list is ever seen to lag,
+  mark Omabox's own changes until a list shows them.
 - **Upload progress.** `DROPBOX:UPLOAD` takes a quotation `[ n -- ]`, called
   with the bytes Dropbox has accepted, and one `[ str n -- ]`, called at each
   accepted append with the session's id and the bytes it confirmed, which
