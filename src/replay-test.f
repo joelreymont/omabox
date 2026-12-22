@@ -117,6 +117,10 @@
 \   a pass over two plans, the first blocked at its delete, sends none of
 \   its later operations and completes the second; a directory at a
 \   replace's stage holds its plan stage-occupied, in the report.
+\ - A download staged through its slot, then installed at a new name and
+\   over a file: the marked bytes are synced before they get a name in
+\   the target directory, and that directory and the unmarked file
+\   before the journal completes the plan.
 \ - LOCAL-LIFECYCLE's lines are formal/LocalLifecycleTable.tla's, and
 \   TLC finds formal/LocalLifecycle.tla's steps follow them.
 \ - REMOTE-LIFECYCLE's lines are formal/RemoteLifecycleTable.tla's,
@@ -150,6 +154,27 @@ require src/status.f
 require src/replay.f
 require src/test-formal.f
 require src/test-client.f
+
+\ LOCAL reopened: each sync it makes shows its descriptor to ON-SYNC,
+\ then runs.
+package LOCAL
+public
+
+: UNWATCHED ( fd -- ) drop ;
+TYPED-VARIABLE ON-SYNC [ fd -- ]
+' UNWATCHED ON-SYNC !
+
+private
+
+: SHOWN-SYNC ( fd -- )
+   {: f:fd :}
+   f ON-SYNC @ execute
+   f FD:SYNC ;
+
+: SHOW-SYNCS ( -- ) [: SHOWN-SYNC ;] is SYNC-FD ;
+SHOW-SYNCS
+
+;package
 
 \ REPLAY reopened for the private words the tests call.
 package REPLAY
@@ -2730,6 +2755,113 @@ variable HELD
    MARKER-ABSENT? TTRUE
    f FS:CLOSE-DIR ;
 
+\ ---- an install's syncs ----
+
+\ The install under watch: its journal, its root's descriptor and path,
+\ and the bytes it installs at notes.txt; then which syncs it has made.
+TYPED-VARIABLE SYNC-JOURNAL JOURNAL:journal
+TYPED-VARIABLE SYNC-ROOT fd
+TYPED-VARIABLE SYNC-ROOT-AT str
+TYPED-VARIABLE SYNC-ARENA ^ARENA:arena
+TYPED-VARIABLE BYTES-SYNCED bool
+TYPED-VARIABLE NAME-SYNCED bool
+TYPED-VARIABLE FILE-SYNCED bool
+
+CAP BUFFER: FD-AT
+CAP BUFFER: ROOT-AT
+
+: ARRIVING ( -- str ) s" bytes Dropbox sent" ;
+
+: MARKED? ( fd -- bool )
+   STAGE-XATTR$ TEXT CAP SPAN:MAKE XATTR:GET MARKER-ABSENT? 0= ;
+
+\ Whether notes.txt holds the bytes.
+: ARRIVED? ( -- bool )
+   SYNC-ROOT-AT @ s" notes.txt" SYNC-ARENA @ TEST-CLIENT:INSIDE {: p:str :}
+   p FS:EXISTS? 0= if false exit then
+   p TEXT CAP FS:READ-ALL {: u:n :}
+   TEXT u >str ARRIVING STR:= ;
+
+: PLAN-PENDING? ( -- bool )
+   SYNC-JOURNAL @ SYNC-ARENA @ JOURNAL:PENDING-PLANS VEC:COUNT 1 = ;
+
+\ Notes the sync of f, whose path below the root is p: of the root once
+\ notes.txt holds the bytes, or of notes.txt once unmarked, both while
+\ the plan is pending.
+: NOTE-BELOW ( fd str -- )
+   {: f:fd p:str :}
+   PLAN-PENDING? 0= if exit then
+   p s" " STR:= if ARRIVED? if true NAME-SYNCED ! then exit then
+   p s" /notes.txt" STR:= if f MARKED? 0= if true FILE-SYNCED ! then then ;
+
+\ Notes the sync of f: of the marked bytes while they have no name below
+\ the root, or NOTE-BELOW's.
+: NOTE-SYNC ( fd -- )
+   {: f:fd :}
+   FD-AT f FD-AT CAP SPAN:MAKE FS:FD-PATH >str {: p:str :}
+   ROOT-AT SYNC-ROOT @ ROOT-AT CAP SPAN:MAKE FS:FD-PATH >str {: r:str :}
+   p r STR:STARTS-WITH? if
+      p str> {: a:^ u:n :} r STR:LEN {: k:n :}
+      f a k + u k - >str NOTE-BELOW exit
+   then
+   f MARKED? if true BYTES-SYNCED ! then ;
+
+: SYNCS$ ( -- str )
+   SB-RESET
+   BYTES-SYNCED @ if s" bytes " SB-APPEND then
+   NAME-SYNCED @ if s" name " SB-APPEND then
+   FILE-SYNCED @ if s" file " SB-APPEND then
+   SB$ ;
+
+\ The remote downloaded through its slot in d, then installed by the
+\ journal's one plan.
+: DOWNLOADED-AND-INSTALLED
+   ( JOURNAL:journal str str MODEL:remote ^ARENA:arena -- )
+   {: j d:str r:str rem:MODEL:remote ar :}
+   SYNC-ROOT @ r s" notes.txt" rem d s" notes.txt" rem LEASE-FOR ar
+   STAGED-AT s" staged" AS
+   j r ar REPLAYED COMPLETED 1 T= ;
+
+\ The plan of o, run at notes.txt below r, makes every sync in time.
+: SYNCS-IN-ORDER
+   ( str str str MODEL:remote MODEL:operation ^ARENA:arena -- )
+   {: d:str r:str jp:str rem:MODEL:remote o ar :}
+   jp JOURNAL:OPEN {: j :}
+   j s" notes.txt" o ar PLANNED drop
+   j SYNC-JOURNAL ! r SYNC-ROOT-AT ! ar SYNC-ARENA !
+   r OPEN-ROOT SYNC-ROOT !
+   false BYTES-SYNCED ! false NAME-SYNCED ! false FILE-SYNCED !
+   [: NOTE-SYNC ;] LOCAL:ON-SYNC !
+   [: j d r rem ar DOWNLOADED-AND-INSTALLED ;]
+   [: ['] LOCAL:UNWATCHED LOCAL:ON-SYNC ! ;] finally
+   SYNCS$ s" bytes name file " T$=
+   ARRIVED? TTRUE
+   SYNC-ROOT @ FS:CLOSE-DIR
+   j JOURNAL:CLOSE ;
+
+\ ARRIVING installed at notes.txt, over the bytes "old" when over is
+\ set.
+: INSTALL-SYNCED ( bool ^ARENA:arena -- )
+   {: over:bool ar :}
+   TEST-DROPBOX:RESET
+   ARRIVING ar HASH-OF {: c:DROPBOX:hash :}
+   s" /notes.txt" s" arriving" ARRIVING c SERVES
+   c s" arriving" REMOTE-OF {: rem:MODEL:remote :}
+   ar CONFLICT-DIRS {: d:str r:str s:str :}
+   over if r s" notes.txt" ar TEST-CLIENT:INSIDE s" old" FS:WRITE-ALL then
+   d r d s" journal.sqlite3" ar TEST-CLIENT:INSIDE rem
+   over if rem OLD MODEL-OPERATION:REPLACE-LOCAL
+   else rem MODEL-OPERATION:INSTALL-LOCAL then
+   ar SYNCS-IN-ORDER
+   d GONE ;
+
+: AN-INSTALL-IS-ON-DISK-BEFORE-THE-JOURNAL-SAYS-SO ( ^ARENA:arena -- )
+   {: ar :}
+   s" an install is on disk before the journal says so" T-LABEL
+   false ar INSTALL-SYNCED
+   s" a replacement is on disk before the journal says so" T-LABEL
+   true ar INSTALL-SYNCED ;
+
 \ j's one unheld copy stage is notes.txt's remote copy's stage of c,
 \ held by notes.txt's canonical path.
 : COPY-STAGE-RECORDED ( JOURNAL:journal DROPBOX:hash ^ARENA:arena -- )
@@ -3866,6 +3998,7 @@ variable SIDES
    ar UNSATISFIABLE-RESUME-RESTARTS-ONLY-THE-OWNED-PARTIAL
    ar INTERRUPTED-EXACT-DOWNLOAD-RESUMES-ONLY-FROM-A-VALID-RANGE
    ar A-DOWNLOAD-REPORTS-ITS-TRANSFER
+   ar AN-INSTALL-IS-ON-DISK-BEFORE-THE-JOURNAL-SAYS-SO
    ar A-REMOTE-CONFLICT-COPY-DOWNLOADS-ONCE
    ar AN-OCCUPIED-REMOTE-COPY-NAME-BLOCKS-IT
    ar AN-OCCUPIED-REMOTE-COPY-STAGE-BLOCKS-IT

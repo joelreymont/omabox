@@ -998,9 +998,15 @@ ENUM name-entry
       ENDOF
    ;MATCH ;
 
+\ FD:SYNC. Every sync LOCAL makes goes through this word, so that a test
+\ can watch their order.
+defer SYNC-FD ( fd -- )
+: SYNC-INSTALL ( -- ) [: FD:SYNC ;] is SYNC-FD ;
+SYNC-INSTALL
+
 : SYNC-DIRECTORY ( fd str str -- )
    {: f:fd p:str o:str :}
-   [: f FD:SYNC ;] [: o p IO-FAILURE ;] FS-FAILS ;
+   [: f SYNC-FD ;] [: o p IO-FAILURE ;] FS-FAILS ;
 
 : SYNC-FILE ( fd str str -- ) SYNC-DIRECTORY ;
 
