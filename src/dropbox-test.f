@@ -95,7 +95,8 @@ require src/test-client.f
 require src/version.f
 
 \ DROPBOX reopened for the throws no answer of the fake reaches: a reader
-\ that faults, and an OPEN that fails once its buffers exist.
+\ that faults, and an OPEN that fails once its buffers exist; and to set a
+\ connection's use back.
 package DROPBOX
 private
 
@@ -167,9 +168,40 @@ TYPED-VARIABLE PROBE config
    c CLIENT-MARK @ BUF:CAP@ BUF:BLEN>N 0 T=
    ar ARENA:RELEASE ;
 
+
+\ How often MAIN's next account call dials when its connection was first
+\ used `first` ms and last used `asked` ms longer ago than it was.
+: DIALS-LATER ( n n -- n )
+   {: first:n asked:n :}
+   TEST-DROPBOX:RESET
+   TEST-CLIENT:MAIN @ {: c :}
+   c REST TEST-CLIENT:ACCOUNTED
+   c CLIENT-API-USAGE {: u :}
+   first -1000000 * u USAGE-FIRST +!
+   asked -1000000 * u USAGE-ASKED +!
+   TEST-DROPBOX:ACCEPTED {: n0:n :}
+   TEST-CLIENT:ACCOUNTED
+   TEST-DROPBOX:ACCEPTED n0 - ;
+
+
+: IDLE-CASE ( -- )
+   s" a connection idle over 60 s is closed" T-LABEL
+   61000 61000 DIALS-LATER 1 T= ;
+
+
+: AGED-CASE ( -- )
+   s" a connection first used over 890 s ago is closed" T-LABEL
+   891000 1000 DIALS-LATER 1 T= ;
+
+
+: WITHIN-CASE ( -- )
+   s" a connection under both limits is reused" T-LABEL
+   870000 50000 DIALS-LATER 0 T= ;
+
 public
 
-: THROW-CASES ( -- ) FAULT-CASE UNDONE-CASE ;
+: THROW-CASES ( -- )
+   FAULT-CASE UNDONE-CASE IDLE-CASE AGED-CASE WITHIN-CASE ;
 
 ;package
 

@@ -3,9 +3,10 @@
 \ A client holds an HTTPC connection to each origin (api, content, notify)
 \ and AHEAD-MAX more to content, on which PREFETCH asks for the next
 \ downloads, whose answers wait unread for their DOWNLOAD. Each is dialed at
-\ its first request and kept between calls while each answer allows, until
-\ REST closes all but notify's. Every request is a POST with
-\ `User-Agent: omabox/<version>` and its call shape's deadlines. A call
+\ its first request and kept between calls while each answer and Dropbox's
+\ limits (IDLE-MAX, AGE-MAX) allow, until REST closes all but notify's.
+\ Every request is a POST with `User-Agent: omabox/<version>` and its call
+\ shape's deadlines. A call
 \ reads its answer whole into a growing buffer, a download's body through
 \ READ-BODY; an answer's head stays on its connection until that
 \ connection's next request. No proxy is used: the proxy variables are
@@ -48,6 +49,7 @@ require src/lib/fmt.f
 require src/lib/log.f
 require src/lib/net/httpc.f
 require src/lib/memory.f
+require src/lib/time.f
 require src/lib/os-file.f
 require src/lib/fsm.f
 require src/lib/adt/option.f
@@ -156,6 +158,14 @@ ENUM phase ready pending rejected ;ENUM
 \ Room for a rev; one longer is not asked for ahead.
 64 constant REV-MAX
 
+\ A connection's use, in MONO-NS readings: first its first request, 0 once
+\ it is closed, asked its last one; idle the ms between its last two.
+STRUCTURE usage DERIVE addr
+   FIELD first n
+   FIELD asked n
+   FIELD idle n
+;STRUCTURE
+
 \ A connection downloads are asked for ahead on: rev's first held bytes are
 \ the rev whose answer waits on it, held 0 when none does. next closes the
 \ connections into a ring, used in turn.
@@ -163,6 +173,7 @@ STRUCTURE ahead DERIVE addr
    FIELD conn HTTPC:conn
    BUFFER rev REV-MAX
    FIELD held n
+   FIELD usage usage
    FIELD next ^ahead
 ;STRUCTURE
 
@@ -177,7 +188,8 @@ public
 \ the Path-Root header line, empty for none.
 \ route names the request for the log; quiet marks the token route, whose
 \ body is never logged. api-conn, content-conn and notify-conn are the
-\ origins' connections, ahead the ring's connection PREFETCH asks on next,
+\ origins' connections and api-usage, content-usage and notify-usage their
+\ use, ahead the ring's connection PREFETCH asks on next,
 \ conn the connection of the request made or answer read last, whose head
 \ HEADER$ reads, and out the body SEND writes. status
 \ is the answer's HTTP status, 0 when none arrived; failure the fault of
@@ -196,6 +208,9 @@ STRUCTURE client OPAQUE DERIVE addr
    FIELD api-conn HTTPC:conn
    FIELD content-conn HTTPC:conn
    FIELD notify-conn HTTPC:conn
+   FIELD api-usage usage
+   FIELD content-usage usage
+   FIELD notify-usage usage
    FIELD ahead ^ahead
    FIELD conn ^HTTPC:conn
    FIELD out SPAN:span<u8>
@@ -435,10 +450,45 @@ HEAP:ALLOCATOR VEC-ALLOC !
 : LINE$ ( ^client -- str ) CLIENT-LINE @ BYTES$ ;
 
 
+\ Dropbox stops answering on a connection 80 s after its last request and
+\ 905 s after its first, and cuts it 1 s later (measured 2026-12-22); a
+\ request sent in that second is lost. A connection is reused within these ms.
+60000 constant IDLE-MAX
+890000 constant AGE-MAX
+
+
+\ The use of the client's connection h.
+: USAGE-OF ( ^client ^HTTPC:conn -- ^usage )
+   {: c h :}
+   h c CLIENT-API-CONN = if c CLIENT-API-USAGE exit then
+   h c CLIENT-CONTENT-CONN = if c CLIENT-CONTENT-USAGE exit then
+   h c CLIENT-NOTIFY-CONN = if c CLIENT-NOTIFY-USAGE exit then
+   c CLIENT-AHEAD @ begin dup AHEAD-CONN h <> while AHEAD-NEXT @ repeat
+   AHEAD-USAGE ;
+
+
+\ Closes h; its next request dials.
+: HANG-UP ( ^client ^HTTPC:conn -- )
+   {: c h :}
+   0 c h USAGE-OF USAGE-FIRST !
+   h HTTPC:CLOSE ;
+
+
+\ Whether Dropbox may drop the connection before it answers another request.
+: EXPIRED? ( ^usage -- bool )
+   {: u :}
+   u USAGE-FIRST @ {: first:n :}
+   first 0= if false exit then
+   u USAGE-ASKED @ TIME:ELAPSED-MS IDLE-MAX >
+   first TIME:ELAPSED-MS AGE-MAX > or ;
+
+
 \ Starts on h, the request's connection from now, a POST to the target the
-\ line holds, under the whole-call deadline, with the User-Agent line.
+\ line holds, under the whole-call deadline, with the User-Agent line. An
+\ expired connection is closed first.
 : PREPARE ( ^client ^HTTPC:conn -- ^HTTPC:conn )
    {: c h :}
+   c h USAGE-OF EXPIRED? if c h HANG-UP then
    h c CLIENT-CONN !
    h s" POST" c LINE$ HTTPC:REQUEST
    h DEADLINE 0 HTTPC:DEADLINES!
@@ -487,7 +537,10 @@ HEAP:ALLOCATOR VEC-ALLOC !
    w h buf ROOM NEXT-READ MATCH HTTPC:chunk-result
       chunk OF LEN>N buf ADVANCE drop false ENDOF
       response OF c CLIENT-STATUS ! true ENDOF
-      failed OF OPTION:SOME c CLIENT-FAILURE ! true ENDOF
+      failed OF
+         OPTION:SOME c CLIENT-FAILURE !
+         0 c h USAGE-OF USAGE-FIRST ! true
+      ENDOF
    ;MATCH ;
 
 
@@ -503,7 +556,15 @@ HEAP:ALLOCATOR VEC-ALLOC !
 \ Sends the prepared request and its body, its answer unread.
 : DISPATCHED ( ^client -- )
    {: c :}
-   c CLIENT-CONN @ c CLIENT-OUT @ SPAN:$ HTTPC:SEND ;
+   c CLIENT-CONN @ {: h :}
+   c h USAGE-OF {: u :}
+   u USAGE-FIRST @ 0= if
+      TIME:MONO-NS u USAGE-FIRST ! 0
+   else
+      u USAGE-ASKED @ TIME:ELAPSED-MS
+   then u USAGE-IDLE !
+   h c CLIENT-OUT @ SPAN:$ HTTPC:SEND
+   TIME:MONO-NS u USAGE-ASKED ! ;
 
 
 : STARTED ( ^client -- )
@@ -511,13 +572,13 @@ HEAP:ALLOCATOR VEC-ALLOC !
    c RESULTS-CLEAR c DISPATCHED ;
 
 
-\ The one place a throw ends h's transfer: it is closed unless ended
+\ The one place a throw ends the transfer on c's h: it is closed unless ended
 \ answers that a read of reads ended it; the code is rethrown.
-: READ-OUT ( ^HTTPC:conn [ -- ] [ -- bool ] -- )
-   {: h reads ended :}
+: READ-OUT ( ^client ^HTTPC:conn [ -- ] [ -- bool ] -- )
+   {: c h reads ended :}
    [: reads execute ;] catch {: code:n :}
    code 0= if exit then
-   ended execute 0= if h HTTPC:CLOSE then
+   ended execute 0= if c h HANG-UP then
    code throw ;
 
 
@@ -527,7 +588,7 @@ HEAP:ALLOCATOR VEC-ALLOC !
 : READ-WHOLE ( option<fd> ^client -- )
    {: w:option<fd> c :}
    c CLIENT-CONN @ {: h :}
-   h [: begin w h c STEP until ;] [: false ;] READ-OUT ;
+   c h [: begin w h c STEP until ;] [: false ;] READ-OUT ;
 
 
 : TRANSFER ( option<fd> ^client -- )
@@ -1605,6 +1666,7 @@ HEAP FETCHES fetch
    {: f :}
    f FETCH-CLIENT @ {: c :}
    0 c CLIENT-STATUS !
+   0 c f FETCH-CONN @ USAGE-OF USAGE-FIRST !
    f FETCH-FAILURE @ c CLIENT-FAILURE ! ;
 
 
@@ -1672,7 +1734,7 @@ HEAP FETCHES fetch
 
 \ Ends the transfer in flight by closing its connection.
 : ABANDON ( ^fetch -- )
-   FETCH-CONN @ HTTPC:CLOSE ;
+   dup FETCH-CLIENT @ swap FETCH-CONN @ HANG-UP ;
 
 
 \ One download's transfer, after formal/Downloading.tla. A throw from a
@@ -1784,9 +1846,10 @@ private
 \ Reads the answer of the request sent through DOWNLOADING under READ-OUT.
 : RECEIVING ( ^fetch [ n n ^fetch -- ] -- )
    {: f body :}
-   f FETCH-CLIENT @ CLIENT-CONN @ {: h :}
+   f FETCH-CLIENT @ {: c :}
+   c CLIENT-CONN @ {: h :}
    h f FETCH-CONN !
-   h [: f body DRIVEN ;] [: f FETCH-STEP @ FINAL? ;] READ-OUT ;
+   c h [: f body DRIVEN ;] [: f FETCH-STEP @ FINAL? ;] READ-OUT ;
 
 
 \ RECEIVING, where the reader's E-BODY-LOST ends: the machine is lost.
@@ -1892,11 +1955,35 @@ private
    loop drop false ;
 
 
+\ One line when the answer asked for ahead was lost: the fault, the age of
+\ its connection, first used at first, and how long that sat idle before the
+\ request. HTTPC may have dialed since first, so the age is at most that.
+: AHEAD-LOGGED ( ^client ^usage n -- )
+   {: c u first:n :}
+   c CLIENT-FAILURE @ MATCH option
+      none OF ENDOF
+      some OF {: f:HTTPC:fault :}
+         LOG:WARN s" dropbox" LOG:LINE
+         c CLIENT-ROUTE @ SPAN:$ LOG:TEXT+
+         s"  asked for ahead is lost: " LOG:TEXT+ f HTTPC:FAULT$ LOG:TEXT+
+         s" ; its connection was at most " LOG:TEXT+
+         first TIME:ELAPSED-MS LOG:INT+
+         s"  ms old, and idle " LOG:TEXT+ u USAGE-IDLE @ LOG:INT+
+         s"  ms before the request" LOG:TEXT+
+         LOG:;LINE
+      ENDOF
+   ;MATCH ;
+
+
 \ CALL-AT for a request already sent, whose answer CLAIMED? found.
 : ANSWER-AT ( ^client ^HTTPC:conn str [ ^HTTPC:conn ^client -- ] [ ^client -- verdict ] -- reply )
    {: c o r body read :}
    c r ROUTED
-   c read execute c o r body read JUDGED ;
+   c c CLIENT-CONN @ USAGE-OF {: u :}
+   u USAGE-FIRST @ {: first:n :}
+   c read execute
+   c u first AHEAD-LOGGED
+   c o r body read JUDGED ;
 
 
 \ files/download from the offset, its answer the waiting one when it was
@@ -2006,6 +2093,7 @@ private
 : DROPPED ( ^ahead -- )
    {: a :}
    0 a AHEAD-HELD !
+   0 a AHEAD-USAGE USAGE-FIRST !
    a AHEAD-CONN HTTPC:CLOSE ;
 
 public
@@ -2014,8 +2102,8 @@ public
 \ wait unread; the next call on each dials again.
 : REST ( ^client -- )
    {: c :}
-   c CLIENT-API-CONN HTTPC:CLOSE
-   c CLIENT-CONTENT-CONN HTTPC:CLOSE
+   c c CLIENT-API-CONN HANG-UP
+   c c CLIENT-CONTENT-CONN HANG-UP
    c [: DROPPED ;] EACH-AHEAD ;
 
 : CLOSE ( ^client -- )
