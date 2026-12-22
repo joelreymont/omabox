@@ -336,14 +336,28 @@
 \ Directory deletions against the fake Dropbox, Rust's tests of the same
 \ names, with no account request:
 \ - remote_directory_deletion_removes_local_directories_deepest_first
+\ - a_deleted_folder_holding_an_ignored_file_is_kept_and_tried_again, Rust
+\   having none: its .DS_Store keeps the folder and its baseline over two
+\   passes with no sync error, the second at rest, and one more once due;
+\   the status says why, and once the file is gone and it is due again
+\   the folder goes
+\ - a_kept_folder_renamed_by_case_stays_deleted_on_dropbox, Rust having none:
+\   its plan is made again at the new spelling and blocked again, and no
+\   folder is created on Dropbox
+\ - a_folder_below_a_new_symlink_keeps_no_plan, Rust having none: the fake's
+\   listing hook turns the folder's parent into a symlink after the scan;
+\   the plan is retired, and the next pass rests with none
 \ - local_directory_deletion_removes_dropbox_directories_after_their_entries,
 \   the listing and probe pages in one queue in the order Rust's requests
 \   take them
 \ - local_directory_deletion_waits_for_unsynchronized_dropbox_entries
 \ - dropbox_directory_that_gained_an_entry_is_not_deleted_from_a_stale_inventory
-\ - child_created_after_scan_forces_an_immediate_directory_rescan, the
-\   fake's listing hook writing the child where Rust's gate does
-\ - nonempty_directory_delete_reobserves_and_syncs_the_new_child
+\ - a_child_created_after_the_scan_is_kept_and_the_next_pass_uploads_it,
+\   Rust's child_created_after_scan_forces_an_immediate_directory_rescan:
+\   the fake's listing hook writes the child where Rust's gate does, and
+\   the pass completes with the folder's removal blocked
+\ - nonempty_directory_delete_reobserves_and_syncs_the_new_child, whose
+\   next listing shows the folder back and retires its blocked removal
 \ - A-STOPPED-FIRST-SYNC-DELETES-NOTHING: a first sync whose download is
 \   answered 500 ends with both listed folders made; its status shows
 \   neither as deleted here, and the pass over the reopened journal
@@ -7736,6 +7750,138 @@ $180 constant MODE-0600
    TEST-DROPBOX:SEEN$ LIST$ T$=
    d x STEP-GONE ;
 
+: BOUND-ANY ( JOURNAL:dropbox-binding-write -- )
+   MATCH JOURNAL:dropbox-binding-write
+      bound OF ENDOF
+      already-bound OF ENDOF
+      mismatch OF drop ENDOF
+   ;MATCH ;
+
+\ ---- a folder kept for an ignored file
+
+: IGNORED$ ( -- str ) s" gone/.DS_Store" ;
+
+\ The status text of the run's closed journal, opened again after it.
+: STATUS$ ( str ^run -- str )
+   {: d:str x :}
+   x RUN-JOURNAL @ JOURNAL:CLOSE
+   d x JOURNAL-FILE x RUN-ARENA @ ATTENTION:RENDER
+   d x OPENED-AGAIN ;
+
+: KEPT-STATUS$ ( -- str )
+   s\" Omabox status:\n- gone: deleted on Dropbox, kept here: its local folder still holds entries, such as files Omabox ignores; retry is scheduled\n" ;
+
+\ The folder, its ignored file and its baseline are as they were, its one
+\ plan is blocked, and the status says why.
+: FOLDER-KEPT ( str ^run -- )
+   {: d:str x :}
+   x IGNORED$ IN-ROOT s" finder" HOLDS-BYTES
+   x s" gone" FOLDER-BASELINE-AT
+   x PENDING-OF VEC:COUNT 0 T=
+   x BLOCKED-OF VEC:COUNT 1 T=
+   d x STATUS$ KEPT-STATUS$ T$= ;
+
+\ The kept folder's block due now.
+: FOLDER-DUE ( ^run -- )
+   {: x :}
+   x x BLOCKED-OF 0 VEC:AT @ ID-OF MODEL-BLOCKAGE:LOCAL-OBJECT-IN-WAY 0
+   BLOCKED-UNTIL ;
+
+\ The pass's replayed, planned and sync errors, and whether it rested.
+: KEPT-PASS ( report n n bool -- )
+   {: r:n p:n rest:bool :}
+   RECONCILE-REPORT:UNMAKE
+   {: replayed:n noops:n planned:n blocked:n errors:n conflicts:n
+      rested:bool :}
+   replayed r T= planned p T= errors 0 T=
+   rested rest if TTRUE else TFALSE then ;
+
+: A-DELETED-FOLDER-HOLDING-AN-IGNORED-FILE-IS-KEPT-AND-TRIED-AGAIN
+   ( ^ARENA:arena -- )
+   {: ar :}
+   s" a_deleted_folder_holding_an_ignored_file_is_kept_and_tried_again"
+   T-LABEL
+   TEST-DROPBOX:RESET
+   s" folder-deleted" ar EMPTY-PAGE  s" folder-kept" ar EMPTY-PAGE
+   s" folder-tried" ar EMPTY-PAGE  s" folder-cleared" ar EMPTY-PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x RUN-JOURNAL @ s" dbid:account" s" namespace" s" "
+   JOURNAL-DROPBOX--BINDING:MAKE ar JOURNAL:BIND-DROPBOX-ROOT BOUND-ANY
+   x s" gone" IN-ROOT FS:MAKE-DIR
+   x IGNORED$ IN-ROOT s" finder" FS:WRITE-ALL
+   x s" gone" SEED-DIRECTORY-BASELINE
+   x rec PASSED COMPLETE 0 1 false KEPT-PASS  d x FOLDER-KEPT
+   x rec PASSED COMPLETE 0 0 true KEPT-PASS  d x FOLDER-KEPT
+   \ Due with the file still there, it is tried and blocked again.
+   x FOLDER-DUE
+   x rec PASSED COMPLETE 0 0 true KEPT-PASS  d x FOLDER-KEPT
+   x IGNORED$ IN-ROOT FS:REMOVE-FILE
+   x FOLDER-DUE
+   x rec PASSED COMPLETE 1 0 false KEPT-PASS
+   x s" gone" IN-ROOT FS:EXISTS? TFALSE
+   x s" gone" NO-BASELINE? TTRUE
+   x PENDING-OF VEC:COUNT 0 T=
+   x BLOCKED-OF VEC:COUNT 0 T=
+   d x STEP-GONE ;
+
+\ A kept folder renamed by case alone is tried again at its new spelling:
+\ its old name's absence is no deletion, so Dropbox gets no folder back.
+: A-KEPT-FOLDER-RENAMED-BY-CASE-STAYS-DELETED-ON-DROPBOX
+   ( ^ARENA:arena -- )
+   {: ar :}
+   s" a_kept_folder_renamed_by_case_stays_deleted_on_dropbox" T-LABEL
+   TEST-DROPBOX:RESET
+   s" case-kept" ar EMPTY-PAGE  s" case-due" ar EMPTY-PAGE
+   s" case-after" ar EMPTY-PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" gone" IN-ROOT FS:MAKE-DIR
+   x IGNORED$ IN-ROOT s" finder" FS:WRITE-ALL
+   x s" gone" SEED-DIRECTORY-BASELINE
+   x rec PASSED COMPLETE 0 1 false KEPT-PASS
+   x s" gone" IN-ROOT x s" Gone" IN-ROOT FS:RENAME-FILE
+   x FOLDER-DUE
+   x rec PASSED COMPLETE 0 1 false KEPT-PASS
+   x rec PASSED COMPLETE 0 0 true KEPT-PASS
+   x s" Gone/.DS_Store" IN-ROOT s" finder" HOLDS-BYTES
+   x s" gone" FOLDER-BASELINE-AT
+   x BLOCKED-OF VEC:COUNT 1 T=
+   TEST-DROPBOX:SEEN$ s" /2/files/create_folder_v2" STR:CONTAINS? TFALSE
+   d x STEP-GONE ;
+
+\ The parent the listing's hook moves away, leaving a symlink to it.
+TYPED-VARIABLE LINK-AT str
+TYPED-VARIABLE AWAY-AT str
+: LINK-PARENT ( -- )
+   LINK-AT @ AWAY-AT @ FS:RENAME-FILE
+   AWAY-AT @ LINK-AT @ FS:MAKE-SYMLINK ;
+
+\ A symlink on the way to the folder is not an occupied folder: the plan is
+\ retired, and the next pass holds the path as unknown with none.
+: A-FOLDER-BELOW-A-NEW-SYMLINK-KEEPS-NO-PLAN ( ^ARENA:arena -- )
+   {: ar :}
+   s" a_folder_below_a_new_symlink_keeps_no_plan" T-LABEL
+   TEST-DROPBOX:RESET
+   [: s" /parent" s" /parent" FOLDER-JSON+ ;] ar ENTRIES
+   s" symlink-raced" false PAGE
+   s" symlink-seen" ar EMPTY-PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" parent" IN-ROOT FS:MAKE-DIR
+   x s" parent/gone" IN-ROOT FS:MAKE-DIR
+   x s" parent" SEED-DIRECTORY-BASELINE
+   x s" parent/gone" SEED-DIRECTORY-BASELINE
+   x s" parent" IN-ROOT LINK-AT !
+   d s" elsewhere" ar TEST-CLIENT:INSIDE AWAY-AT !
+   [: LINK-PARENT ;] TEST-DROPBOX:DURING-LISTING!
+   x rec PASSED OUTCOME-FRESH? TTRUE
+   x rec PASSED COMPLETE 0 0 true KEPT-PASS
+   x PENDING-OF VEC:COUNT 0 T=
+   x BLOCKED-OF VEC:COUNT 0 T=
+   x s" parent/gone" FOLDER-BASELINE-AT
+   d x STEP-GONE ;
+
 : LEAF-JSON+ ( DROPBOX:hash -- )
    {: h:DROPBOX:hash :}
    s" /gone/child/leaf.txt" s" /Gone/Child/leaf.txt" s" rev-leaf" h
@@ -7813,13 +7959,6 @@ $180 constant MODE-0600
    ar TREE-PROBED
    TEST-DROPBOX:SEEN$ s" /2/files/create_folder_v2" STR:CONTAINS? TFALSE
    d x STEP-GONE ;
-
-: BOUND-ANY ( JOURNAL:dropbox-binding-write -- )
-   MATCH JOURNAL:dropbox-binding-write
-      bound OF ENDOF
-      already-bound OF ENDOF
-      mismatch OF drop ENDOF
-   ;MATCH ;
 
 : LOCAL-DIRECTORY-DELETION-WAITS-FOR-UNSYNCHRONIZED-DROPBOX-ENTRIES
    ( ^ARENA:arena -- )
@@ -8093,24 +8232,33 @@ TYPED-VARIABLE RACED str
 : AFTER-SCAN$ ( -- str ) s" created after scan" ;
 : RACE ( -- ) RACED @ AFTER-SCAN$ FS:WRITE-ALL ;
 
-: CHILD-CREATED-AFTER-SCAN-FORCES-AN-IMMEDIATE-DIRECTORY-RESCAN
+: RACED-SEEN$ ( -- str )
+   SB-RESET LIST$ SB-APPEND s"  /2/files/list_folder/continue" SB-APPEND
+   s"  /2/files/create_folder_v2 /2/files/upload" SB-APPEND SB$ ;
+
+: A-CHILD-CREATED-AFTER-THE-SCAN-IS-KEPT-AND-THE-NEXT-PASS-UPLOADS-IT
    ( ^ARENA:arena -- )
    {: ar :}
-   s" child_created_after_scan_forces_an_immediate_directory_rescan"
+   s" a_child_created_after_the_scan_is_kept_and_the_next_pass_uploads_it"
    T-LABEL
    TEST-DROPBOX:RESET
    s" directory-raced-after-scan" ar EMPTY-PAGE
+   s" directory-raced-seen" ar EMPTY-PAGE
    ar STEP-RUN {: d:str x :}
    d x PASS-READY {: rec:str :}
    x s" gone" IN-ROOT FS:MAKE-DIR
    x s" gone" SEED-DIRECTORY-BASELINE
    x s" gone/new.txt" IN-ROOT RACED !
    [: RACE ;] TEST-DROPBOX:DURING-LISTING!
-   x rec PASSED OUTCOME-FRESH? TTRUE
+   x rec PASSED COMPLETE 0 1 false KEPT-PASS
    RACED @ AFTER-SCAN$ HOLDS-BYTES
    x s" gone" FOLDER-BASELINE-AT
    x PENDING-OF VEC:COUNT 0 T=
+   x BLOCKED-OF VEC:COUNT 1 T=
    TEST-DROPBOX:SEEN$ LIST$ T$=
+   x rec PASSED COMPLETE 1 1 false KEPT-PASS
+   TEST-DROPBOX:SEEN$ RACED-SEEN$ T$=
+   RACED @ AFTER-SCAN$ HOLDS-BYTES
    d x STEP-GONE ;
 
 : NEW-CHILD$ ( -- str ) s" new child" ;
@@ -8124,6 +8272,13 @@ TYPED-VARIABLE RACED str
    [: s" /parent" s" /parent" FOLDER-JSON+ ;] s" " METADATA-ANSWERS
    [: s" /parent/new.txt" s" /parent/new.txt" s" rev-new-child" h
       FILE-JSON+ ;] s" " ANSWERS ;
+
+: PARENT-BACK ( ^ARENA:arena -- )
+   {: ar :}
+   NEW-CHILD$ ar IDENTITY {: h:DROPBOX:hash :}
+   [: s" /parent" s" /parent" FOLDER-JSON+ COMMA+
+      s" /parent/new.txt" s" /parent/new.txt" s" rev-new-child" h
+      FILE-JSON+ ;] ar ENTRIES s" parent-back" false PAGE ;
 
 : CHILD-SYNCED-SEEN$ ( -- str )
    s" /2/files/list_folder /2/files/create_folder_v2 /2/files/upload" ;
@@ -8145,17 +8300,26 @@ TYPED-VARIABLE RACED str
    x s" parent" IN-ROOT FS:MAKE-DIR
    x s" parent/new.txt" IN-ROOT NEW-CHILD$ FS:WRITE-ALL
    x s" parent" SEED-DIRECTORY-BASELINE
-   x rec PASSED OUTCOME-FRESH? TTRUE
+   x rec PASSED COMPLETE 1 2 false KEPT-PASS
    x s" parent/new.txt" IN-ROOT NEW-CHILD$ HOLDS-BYTES
    x s" parent" FOLDER-BASELINE-AT
    x CHILD-PRESENT? TTRUE
    x PENDING-OF VEC:COUNT 0 T=
+   x BLOCKED-OF VEC:COUNT 1 T=
    TEST-DROPBOX:SEEN$ CHILD-SYNCED-SEEN$ T$=
+   \ The next listing shows the folder back, which retires the plan.
+   ar PARENT-BACK
+   x rec PASSED COMPLETE 0 0 true KEPT-PASS
+   x s" parent" FOLDER-BASELINE-AT
+   x BLOCKED-OF VEC:COUNT 0 T=
    d x STEP-GONE ;
 
 : DIRECTORY-DELETION-CASES ( ^ARENA:arena -- )
    {: ar :}
    ar REMOTE-DIRECTORY-DELETION-REMOVES-LOCAL-DIRECTORIES-DEEPEST-FIRST
+   ar A-DELETED-FOLDER-HOLDING-AN-IGNORED-FILE-IS-KEPT-AND-TRIED-AGAIN
+   ar A-KEPT-FOLDER-RENAMED-BY-CASE-STAYS-DELETED-ON-DROPBOX
+   ar A-FOLDER-BELOW-A-NEW-SYMLINK-KEEPS-NO-PLAN
    ar LOCAL-DIRECTORY-DELETION-REMOVES-DROPBOX-DIRECTORIES-AFTER-THEIR-ENTRIES
    ar LOCAL-DIRECTORY-DELETION-WAITS-FOR-UNSYNCHRONIZED-DROPBOX-ENTRIES
    ar A-STOPPED-FIRST-SYNC-DELETES-NOTHING
@@ -8164,7 +8328,7 @@ TYPED-VARIABLE RACED str
    ar A-DELETION-SCANNED-BEFORE-ITS-REMOTE-CREATE-REACHES-DROPBOX
    ar A-REPLACED-FILE-GETS-ITS-MISSING-LOCAL-ROW
    ar DROPBOX-DIRECTORY-THAT-GAINED-AN-ENTRY-IS-NOT-DELETED-FROM-A-STALE-INVENTORY
-   ar CHILD-CREATED-AFTER-SCAN-FORCES-AN-IMMEDIATE-DIRECTORY-RESCAN
+   ar A-CHILD-CREATED-AFTER-THE-SCAN-IS-KEPT-AND-THE-NEXT-PASS-UPLOADS-IT
    ar NONEMPTY-DIRECTORY-DELETE-REOBSERVES-AND-SYNCS-THE-NEW-CHILD ;
 
 \ ---- the root and exclusions against the fake Dropbox ---------------

@@ -4108,11 +4108,18 @@ public
    j >CONNECTION PENDING-QUERY TEXT above s" read pending plans" ar
    READ-BATCH ;
 
-\ The live plans, pending or blocked, and the blocked ones among them.
+\ The live plans, pending or blocked, and the blocked ones among them. A
+\ folder's local delete that found it occupied is in neither, as a held
+\ deletion of the other side has no plan: the folder rests as it is.
 : LIVE-TALLY ( journal -- n n )
    >CONNECTION
-   s" SELECT count(*), count(*) FILTER (WHERE status = 'blocked')
-      FROM plans WHERE status IN ('pending', 'blocked')"
+   s" SELECT count(*), count(*) FILTER (WHERE p.status = 'blocked')
+      FROM plans AS p WHERE p.status IN ('pending', 'blocked')
+         AND NOT (p.status = 'blocked'
+            AND p.blocked_json = json_quote('LocalObjectInWay')
+            AND EXISTS (SELECT 1 FROM operations AS d
+               WHERE d.plan_id = p.id
+                  AND d.operation_json = json_quote('DeleteLocalDirectory')))"
    [: TALLY-ROW ;] SQLITE:WITH-STATEMENT ;
 
 \ At most BATCH-BOUND plans a classified failure holds, above the id as

@@ -12,6 +12,9 @@
 \ - A-BLOCKED-NEW-CONFLICT-SHOWS: c-diverged.txt, a new conflict whose
 \   copy name is taken, shows with why; x.dropbox/c.txt (excluded) does
 \   not.
+\ - ONLY-A-KEPT-FOLDER-SHOWS-AS-KEPT: g-kept, a folder's local delete a
+\   local object blocks, shows as kept here; f.txt's install, blocked
+\   alike, shows as blocked.
 \ Each case runs in a directory of its own under TMPDIR and removes it;
 \ a refusal's log lines are captured there, checked and removed.
 \ Run from the repository root: hb --load src/attention-test.f </dev/null
@@ -445,6 +448,32 @@ variable CAUSE      \ FS:ERRNO as RENDER left it
    p ar ATTENTION:RENDER BLOCKED-CONFLICT$ T$=
    d GONE ;
 
+\ p's plan of one operation o, blocked by a local object.
+: OBJECT-BLOCKED ( JOURNAL:journal str MODEL:operation ^ARENA:arena -- )
+   {: j p:str o ar :}
+   ar OPERATIONS {: ops :}
+   o ops VEC:PUSH !
+   j p ops ar PLAN JOURNAL-PLAN--RECORD:UNMAKE {: id q planned s :}
+   j id MODEL-BLOCKAGE:LOCAL-OBJECT-IN-WAY 1700000000 ar
+   JOURNAL:BLOCK-PLAN BLOCKED? TTRUE ;
+
+: KEPT-FOLDER$ ( -- str )
+   s\" Omabox status:\n- f.txt: blocked sync: a local object blocks the download path; retry is scheduled\n- g-kept: deleted on Dropbox, kept here: its local folder still holds entries, such as files Omabox ignores; retry is scheduled\n" ;
+
+: ONLY-A-KEPT-FOLDER-SHOWS-AS-KEPT ( ^ARENA:arena -- )
+   {: ar :}
+   s" ONLY-A-KEPT-FOLDER-SHOWS-AS-KEPT" T-LABEL
+   ar SCRATCH {: d:str :}
+   d s" journal.sqlite3" ar INSIDE {: p:str :}
+   p JOURNAL:OPEN {: j :}
+   j ar BIND
+   j s" g-kept" MODEL-OPERATION:DELETE-LOCAL-DIRECTORY ar OBJECT-BLOCKED
+   j s" f.txt" s" held-content" s" held-revision" REMOTE
+   MODEL-OPERATION:INSTALL-LOCAL ar OBJECT-BLOCKED
+   j JOURNAL:CLOSE
+   p ar ATTENTION:RENDER KEPT-FOLDER$ T$=
+   d GONE ;
+
 : CASES ( ^ARENA:arena -- )
    {: ar :}
    ar STATUS-SNAPSHOT-IS-SORTED-AND-OMITS-INTERNAL-VALUES
@@ -452,7 +481,8 @@ variable CAUSE      \ FS:ERRNO as RENDER left it
    ar STATUS-DIAGNOSTICS-REDACT-THE-ABSOLUTE-JOURNAL-PATH
    ar A-JOURNAL-BELOW-A-FILE-IS-UNINSPECTABLE
    ar ONLY-HELD-FOLDER-DELETIONS-SHOW
-   ar A-BLOCKED-NEW-CONFLICT-SHOWS ;
+   ar A-BLOCKED-NEW-CONFLICT-SHOWS
+   ar ONLY-A-KEPT-FOLDER-SHOWS-AS-KEPT ;
 
 : TESTS ( -- )
    T-RESET

@@ -5,7 +5,9 @@ EXTENDS TLC
 (***************************************************************************
  One synchronized directory `d` holding one synchronized file `d/c`. The user
  deletes the local tree while another Dropbox client may write `d/c` once,
- either rewriting it or creating it anew after the daemon deleted it.
+ either rewriting it or creating it anew after the daemon deleted it. Or that
+ client deletes `d` instead, while the local folder may also hold an entry sync
+ ignores, which no scan reports and only the user removes.
 
  Dropbox deletes a folder together with everything inside it. The daemon
  therefore plans a remote directory delete only while its durable inventory
@@ -22,7 +24,8 @@ EXTENDS TLC
 
  Each action abstracts one step of the daemon. Effects and their journal
  completions are separate steps, so every run also covers replay after a
- crash between an applied Dropbox effect and its journal completion.
+ crash between an applied effect and its journal completion; only the local
+ delete of `d/c` is one step here, as MutationLifecycle models it.
  ***************************************************************************)
 
 Dirs == {"Present", "Absent"}
@@ -30,7 +33,7 @@ RemoteFiles == {"Absent", "Base", "New"}
 LocalFiles == {"Absent", "Base", "Remote"}
 DirBaselines == {"Directory", "Absent"}
 FileBaselines == {"Absent", "Base", "New"}
-DirPlans == {"None", "DeleteRemoteDirectory"}
+DirPlans == {"None", "DeleteRemoteDirectory", "DeleteLocalDirectory", "Blocked"}
 FilePlans == {"None", "DeleteRemote", "InstallLocal"}
 
 VARIABLES
@@ -39,14 +42,17 @@ VARIABLES
     invDir, invFile,        \* the durable remote inventory refreshed at the start of a pass
     observed,               \* the inventory was refreshed since the daemon's last Dropbox effect
     baseDir, baseFile,      \* durable baselines
-    planDir, planFile,      \* durable pending plans
+    planDir, planFile,      \* durable plans; "Blocked" is a DeleteLocalDirectory waiting for its retry
     conflict,               \* a LocalDeletionRemoteEdit conflict was recorded for d/c
     userDeleted,            \* the user removed the local tree
-    written                 \* the other client wrote d/c
+    written,                \* the other client wrote d/c
+    ignored,                \* the local folder holds an entry sync ignores
+    remoteDeleted           \* the other client deleted d
 
 vars ==
     <<localDir, localFile, remoteDir, remoteFile, invDir, invFile, observed,
-      baseDir, baseFile, planDir, planFile, conflict, userDeleted, written>>
+      baseDir, baseFile, planDir, planFile, conflict, userDeleted, written, ignored,
+      remoteDeleted>>
 
 Init ==
     /\ localDir = "Present" /\ localFile = "Base"
@@ -55,16 +61,19 @@ Init ==
     /\ baseDir = "Directory" /\ baseFile = "Base"
     /\ planDir = "None" /\ planFile = "None"
     /\ conflict = FALSE /\ userDeleted = FALSE /\ written = FALSE
+    /\ ignored \in BOOLEAN /\ remoteDeleted = FALSE
 
-\* The user removes the whole local tree.
+\* The user removes the whole local tree, one kept for its ignored entry too.
+\* No step deletes content that came back from Dropbox, so that stays.
 UserDelete ==
-    /\ ~userDeleted
+    /\ ~userDeleted /\ (remoteDeleted => baseFile # "New")
     /\ localDir' = "Absent"
     /\ localFile' = "Absent"
+    /\ ignored' = FALSE
     /\ userDeleted' = TRUE
     /\ UNCHANGED
         <<remoteDir, remoteFile, invDir, invFile, observed, baseDir, baseFile,
-          planDir, planFile, conflict, written>>
+          planDir, planFile, conflict, written, remoteDeleted>>
 
 \* Another Dropbox client writes d/c once; creating it re-creates d.
 RemoteWrite ==
@@ -74,7 +83,7 @@ RemoteWrite ==
     /\ written' = TRUE
     /\ UNCHANGED
         <<localDir, localFile, invDir, invFile, observed, baseDir, baseFile,
-          planDir, planFile, conflict, userDeleted>>
+          planDir, planFile, conflict, userDeleted, ignored, remoteDeleted>>
 
 \* DropboxClient::refresh_inventory at the start of a pass.
 Observe ==
@@ -83,7 +92,8 @@ Observe ==
     /\ observed' = TRUE
     /\ UNCHANGED
         <<localDir, localFile, remoteDir, remoteFile, baseDir, baseFile,
-          planDir, planFile, conflict, userDeleted, written>>
+          planDir, planFile, conflict, userDeleted, written, ignored,
+          remoteDeleted>>
 
 \* planner::plan for d/c: (Present(base), ConfirmedAbsent, Present(base)) -> DeleteRemote.
 PlanFileDelete ==
@@ -93,7 +103,8 @@ PlanFileDelete ==
     /\ planFile' = "DeleteRemote"
     /\ UNCHANGED
         <<localDir, localFile, remoteDir, remoteFile, invDir, invFile, observed,
-          baseDir, baseFile, planDir, conflict, userDeleted, written>>
+          baseDir, baseFile, planDir, conflict, userDeleted, written, ignored,
+          remoteDeleted>>
 
 \* planner::plan for d/c: (Present(base), ConfirmedAbsent, Present(new)) ->
 \* Conflict::LocalDeletionRemoteEdit; reconcile::prepare_conflict copies the
@@ -107,7 +118,7 @@ PlanFileConflict ==
     /\ conflict' = TRUE
     /\ UNCHANGED
         <<remoteDir, remoteFile, invDir, invFile, observed, baseDir, baseFile,
-          planDir, planFile, userDeleted, written>>
+          planDir, planFile, userDeleted, written, ignored, remoteDeleted>>
 
 \* planner::plan for d/c: (Present(base), ConfirmedAbsent, ConfirmedAbsent) ->
 \* NoOp BothAbsent; reconcile supersedes a pending plan whose decision changed.
@@ -118,7 +129,8 @@ NoOpFile ==
     /\ planFile' = "None"
     /\ UNCHANGED
         <<localDir, localFile, remoteDir, remoteFile, invDir, invFile, observed,
-          baseDir, planDir, conflict, userDeleted, written>>
+          baseDir, planDir, conflict, userDeleted, written, ignored,
+          remoteDeleted>>
 
 \* planner::plan for d/c: (Absent, ConfirmedAbsent, Present(new)) -> InstallLocal.
 PlanInstall ==
@@ -128,7 +140,8 @@ PlanInstall ==
     /\ planFile' = "InstallLocal"
     /\ UNCHANGED
         <<localDir, localFile, remoteDir, remoteFile, invDir, invFile, observed,
-          baseDir, baseFile, planDir, conflict, userDeleted, written>>
+          baseDir, baseFile, planDir, conflict, userDeleted, written, ignored,
+          remoteDeleted>>
 
 \* recovery::replay_local_plans_at, InstallLocal: the verified download lands
 \* beneath d and brings d back to hold it. The download may wait for a while
@@ -141,7 +154,7 @@ LandInstall ==
     /\ planFile' = "None"
     /\ UNCHANGED
         <<remoteDir, remoteFile, invDir, invFile, observed, baseDir, planDir,
-          conflict, userDeleted, written>>
+          conflict, userDeleted, written, ignored, remoteDeleted>>
 
 \* planner::plan for d: (Absent, ConfirmedAbsent, Directory) -> CreateLocalDirectory,
 \* the ordinary arrival of a Dropbox folder the journal has forgotten;
@@ -153,7 +166,8 @@ CreateLocalDir ==
     /\ baseDir' = "Directory"
     /\ UNCHANGED
         <<localFile, remoteDir, remoteFile, invDir, invFile, observed, baseFile,
-          planDir, planFile, conflict, userDeleted, written>>
+          planDir, planFile, conflict, userDeleted, written, ignored,
+          remoteDeleted>>
 
 \* recovery::replay_remote_operations_at, DeleteRemote through
 \* DropboxClient::delete_file, conditional on the observed revision.
@@ -178,7 +192,8 @@ ApplyFileDelete ==
           /\ planFile' = "None"
           /\ UNCHANGED <<remoteFile, observed, baseFile>>
     /\ UNCHANGED
-        <<remoteDir, invDir, invFile, baseDir, planDir, userDeleted, written>>
+        <<remoteDir, invDir, invFile, baseDir, planDir, userDeleted, written,
+          ignored, remoteDeleted>>
 
 \* planner::plan for d: (Directory, ConfirmedAbsent, Directory) with
 \* RemoteSubtree::Empty -> DeleteRemoteDirectory.
@@ -190,7 +205,8 @@ PlanDirDelete ==
     /\ planDir' = "DeleteRemoteDirectory"
     /\ UNCHANGED
         <<localDir, localFile, remoteDir, remoteFile, invDir, invFile, observed,
-          baseDir, baseFile, planFile, conflict, userDeleted, written>>
+          baseDir, baseFile, planFile, conflict, userDeleted, written, ignored,
+          remoteDeleted>>
 
 \* planner::plan for d with RemoteSubtree::Occupied ->
 \* Blocked(RemoteDirectoryOccupied); reconcile retires the pending delete.
@@ -201,7 +217,8 @@ RetireDirPlan ==
     /\ planDir' = "None"
     /\ UNCHANGED
         <<localDir, localFile, remoteDir, remoteFile, invDir, invFile, observed,
-          baseDir, baseFile, planFile, conflict, userDeleted, written>>
+          baseDir, baseFile, planFile, conflict, userDeleted, written, ignored,
+          remoteDeleted>>
 
 \* recovery::replay_remote_operations_at, DeleteRemoteDirectory through
 \* DropboxClient::delete_folder: probe_folder, then delete_v2 only when empty.
@@ -222,8 +239,8 @@ ApplyDirDelete ==
           /\ observed' = FALSE
           /\ UNCHANGED <<baseDir, planDir>>
     /\ UNCHANGED
-        <<localDir, localFile, remoteFile, invDir, invFile, baseFile,
-          planFile, conflict, userDeleted, written>>
+        <<localDir, localFile, remoteFile, invDir, invFile, baseFile, planFile,
+          conflict, userDeleted, written, ignored, remoteDeleted>>
 
 \* planner::plan for d: (Directory, ConfirmedAbsent, ConfirmedAbsent) ->
 \* NoOp BothAbsent; reconcile supersedes a pending plan whose decision changed.
@@ -234,7 +251,94 @@ NoOpDir ==
     /\ planDir' = "None"
     /\ UNCHANGED
         <<localDir, localFile, remoteDir, remoteFile, invDir, invFile, observed,
-          baseFile, planFile, conflict, userDeleted, written>>
+          baseFile, planFile, conflict, userDeleted, written, ignored,
+          remoteDeleted>>
+
+\* Another Dropbox client deletes d with everything in it.
+RemoteDelete ==
+    /\ ~remoteDeleted /\ ~userDeleted /\ ~written
+    /\ remoteDir' = "Absent"
+    /\ remoteFile' = "Absent"
+    /\ remoteDeleted' = TRUE
+    /\ UNCHANGED
+        <<localDir, localFile, invDir, invFile, observed, baseDir, baseFile,
+          planDir, planFile, conflict, userDeleted, written, ignored>>
+
+\* The user removes the ignored entry and keeps the folder.
+Clear ==
+    /\ ignored
+    /\ ignored' = FALSE
+    /\ UNCHANGED
+        <<localDir, localFile, remoteDir, remoteFile, invDir, invFile, observed,
+          baseDir, baseFile, planDir, planFile, conflict, userDeleted, written,
+          remoteDeleted>>
+
+\* PLANNER:PLAN for d/c, present here as its baseline and absent on Dropbox:
+\* a local delete, replayed.
+DeleteLocalFile ==
+    /\ observed
+    /\ planFile = "None"
+    /\ baseFile = "Base" /\ localFile = "Base" /\ invFile = "Absent"
+    /\ localFile' = "Absent"
+    /\ baseFile' = "Absent"
+    /\ UNCHANGED
+        <<localDir, remoteDir, remoteFile, invDir, invFile, observed, baseDir,
+          planDir, planFile, conflict, userDeleted, written, ignored,
+          remoteDeleted>>
+
+\* KEPT-DIRECTORY for d, still here and absent on Dropbox: a scan reports
+\* nothing it ignores, so `ignored` cannot matter.
+PlanLocalDirDelete ==
+    /\ observed
+    /\ planDir = "None"
+    /\ baseDir = "Directory" /\ localDir = "Present" /\ invDir = "Absent"
+    /\ planDir' = "DeleteLocalDirectory"
+    /\ UNCHANGED
+        <<localDir, localFile, remoteDir, remoteFile, invDir, invFile, observed,
+          baseDir, baseFile, planFile, conflict, userDeleted, written, ignored,
+          remoteDeleted>>
+
+\* REMOVED (src/replay.f) of LOCAL:DELETE-DIRECTORY-AT, an rmdir.
+ApplyLocalDirDelete ==
+    /\ planDir = "DeleteLocalDirectory"
+    /\ \/ \* already-absent, on replay too: the journal completes
+          /\ localDir = "Absent"
+          /\ baseDir' = "Absent"
+          /\ planDir' = "None"
+          /\ UNCHANGED localDir
+       \/ \* occupied: the plan is blocked until its retry time
+          /\ localDir = "Present" /\ (ignored \/ localFile # "Absent")
+          /\ planDir' = "Blocked"
+          /\ UNCHANGED <<localDir, baseDir>>
+       \/ \* deleted: the folder was empty
+          /\ localDir = "Present" /\ ~ignored /\ localFile = "Absent"
+          /\ localDir' = "Absent"
+          /\ UNCHANGED <<baseDir, planDir>>
+    /\ UNCHANGED
+        <<localFile, remoteDir, remoteFile, invDir, invFile, observed, baseFile,
+          planFile, conflict, userDeleted, written, ignored, remoteDeleted>>
+
+\* LIVE-OPERATE: a due blocked plan whose decision stands is pending again.
+RetryLocalDirDelete ==
+    /\ observed
+    /\ planDir = "Blocked"
+    /\ localDir = "Present" /\ invDir = "Absent"
+    /\ planDir' = "DeleteLocalDirectory"
+    /\ UNCHANGED
+        <<localDir, localFile, remoteDir, remoteFile, invDir, invFile, observed,
+          baseDir, baseFile, planFile, conflict, userDeleted, written, ignored,
+          remoteDeleted>>
+
+\* LIVE-DECISION: d is back on Dropbox, which retires the plan.
+RetireLocalDirPlan ==
+    /\ observed
+    /\ planDir \in {"DeleteLocalDirectory", "Blocked"}
+    /\ invDir = "Present"
+    /\ planDir' = "None"
+    /\ UNCHANGED
+        <<localDir, localFile, remoteDir, remoteFile, invDir, invFile, observed,
+          baseDir, baseFile, planFile, conflict, userDeleted, written, ignored,
+          remoteDeleted>>
 
 Daemon ==
     \/ Observe
@@ -249,10 +353,17 @@ Daemon ==
     \/ RetireDirPlan
     \/ ApplyDirDelete
     \/ NoOpDir
+    \/ DeleteLocalFile
+    \/ PlanLocalDirDelete
+    \/ ApplyLocalDirDelete
+    \/ RetryLocalDirDelete
+    \/ RetireLocalDirPlan
 
 Next ==
     \/ UserDelete
     \/ RemoteWrite
+    \/ RemoteDelete
+    \/ Clear
     \/ Daemon
 
 Spec ==
@@ -270,6 +381,11 @@ Spec ==
     /\ WF_vars(RetireDirPlan)
     /\ WF_vars(ApplyDirDelete)
     /\ WF_vars(NoOpDir)
+    /\ WF_vars(DeleteLocalFile)
+    /\ WF_vars(PlanLocalDirDelete)
+    /\ WF_vars(ApplyLocalDirDelete)
+    /\ WF_vars(RetryLocalDirDelete)
+    /\ WF_vars(RetireLocalDirPlan)
 
 TypeOK ==
     /\ localDir \in Dirs
@@ -286,6 +402,8 @@ TypeOK ==
     /\ conflict \in BOOLEAN
     /\ userDeleted \in BOOLEAN
     /\ written \in BOOLEAN
+    /\ ignored \in BOOLEAN
+    /\ remoteDeleted \in BOOLEAN
 
 \* A remote directory delete is planned only from an inventory that holds
 \* nothing beneath the path. The plan may outlive one refresh that finds a
@@ -306,11 +424,25 @@ UnsynchronizedContentSurvives ==
 
 \* No daemon step deletes a Dropbox folder that still holds an entry.
 FolderDeleteNeverRecursive ==
-    [][~(remoteDir = "Present" /\ remoteDir' = "Absent" /\ remoteFile # "Absent")]_vars
+    [][~(remoteDir = "Present" /\ remoteDir' = "Absent" /\ remoteFile # "Absent"
+         /\ remoteDeleted' = remoteDeleted)]_vars
 
 \* No daemon step deletes Dropbox content the local side never synchronized.
 DaemonDeletesOnlySynchronizedContent ==
     [][~(remoteFile = "New" /\ remoteFile' = "Absent")]_vars
+
+\* No daemon step removes the local folder while it holds something.
+LocalFolderDeleteNeverRecursive ==
+    [][(localDir = "Present" /\ localDir' = "Absent" /\ userDeleted' = userDeleted)
+        => (~ignored /\ localFile = "Absent")]_vars
+
+\* A deletion on Dropbox settles: the local folder and its baseline go, or its
+\* plan is blocked while something ignored stays, or the folder is back there.
+RemoteDeletionSettles ==
+    remoteDeleted ~>
+        \/ localDir = "Absent" /\ baseDir = "Absent"
+        \/ planDir = "Blocked" /\ ignored
+        \/ remoteDir = "Present"
 
 \* A local deletion propagates completely unless a remote write overtakes it.
 DeletionPropagates ==

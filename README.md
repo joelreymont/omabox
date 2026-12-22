@@ -11,7 +11,8 @@ Omabox leaves Dropbox's [known excluded files](https://help.dropbox.com/en-en/sy
 untouched locally and skips syncing them: names ending in `.DS_Store`,
 `desktop.ini`, `thumbs.db`, `Icon` followed by a carriage return, `.dropbox`, or
 `.dropbox.attr` (case-insensitive), and temporary names beginning with `~$` or
-`.~`. An excluded directory's contents are excluded too.
+`.~`. An excluded directory's contents are excluded too. A folder deleted on
+Dropbox stays here while it holds files Omabox ignores.
 
 ## Install
 

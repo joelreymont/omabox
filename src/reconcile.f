@@ -3670,13 +3670,24 @@ ENUM live-step held superseded fresh root-changed ;ENUM
       unblocked OF ENDOF
    ;MATCH ;
 
+\ Whether the plan is a folder's local delete at another spelling than the
+\ scan's, where its rmdir would find nothing.
+: RESPELLED? ( JOURNAL:plan-record MODEL:path MODEL:operation -- bool )
+   {: plan path op :}
+   op MODEL-OPERATION:DELETE-LOCAL-DIRECTORY MODEL:OPERATION= 0= if
+      false exit
+   then
+   plan path PATH-PLAN? 0= ;
+
 \ A live plan whose remaining operations are the decision's is kept,
-\ and pending again once its retry time has come.
+\ and pending again once its retry time has come; a respelled one is
+\ superseded.
 : LIVE-OPERATE
-   ( ^planning MODEL:key JOURNAL:plan-record MODEL:operation
+   ( ^planning MODEL:key MODEL:path JOURNAL:plan-record MODEL:operation
      -- live-step )
-   {: pl k plan op :}
+   {: pl k path plan op :}
    plan op pl ARENA-OF ONE-OPERATION REMAINING-OPERATIONS-MATCH?
+   plan path op RESPELLED? 0= and
    0= if pl plan SUPERSEDE construct live-step superseded exit then
    plan pl PLANNING-NOW @ DUE? if pl plan UNBLOCK then
    pl k HELD+ construct live-step held ;
@@ -3690,7 +3701,7 @@ ENUM live-step held superseded fresh root-changed ;ENUM
       noop OF
          drop pl plan SUPERSEDE construct live-step superseded
       ENDOF
-      operate OF {: op :} pl k plan op LIVE-OPERATE ENDOF
+      operate OF {: op :} pl k path plan op LIVE-OPERATE ENDOF
       blocked OF {: why :} pl k plan why LIVE-BLOCKED ENDOF
       conflicted OF {: c :} pl k path plan c LIVE-CONFLICT ENDOF
       collided OF
@@ -4070,7 +4081,8 @@ FSM:DEFINE CONFLICT-PLACEMENT ( ^placement ) placement-state placement-start
 public
 
 \ Rust's ReconcileReport: blocked counts planning's holds, sync-errors
-\ the plans the pass leaves blocked.
+\ the blocked plans of JOURNAL:LIVE-TALLY, which leaves out a folder kept
+\ here for the entries it holds.
 STRUCTURE report
    FIELD replayed n
    FIELD noops n
@@ -4210,7 +4222,8 @@ ENUM pass-state DERIVE eq
    {: x :}
    x PASS-RECOVERED @ x PASS-APPLIED @ + ;
 
-\ True with no replay, plan, conflict, held copy, collision or live plan.
+\ True with no replay, plan, conflict, held copy, collision or live plan that
+\ LIVE-TALLY counts.
 : RESTED? ( bool ^pass -- bool )
    {: live:bool x :}
    x PASS-PLANNING @ {: pl :}
@@ -4219,7 +4232,7 @@ ENUM pass-state DERIVE eq
    pl PLANNING-HELD-COPIES @ 0= and
    pl PLANNING-COLLISIONS @ VEC:COUNT 0= and live 0= and ;
 
-\ Sync errors are the plans the pass leaves blocked.
+\ Sync errors are the plans the pass leaves blocked, as LIVE-TALLY counts.
 : FILL-REPORT ( ^pass -- )
    {: x :}
    x PASS-PLANNING @ {: pl :}

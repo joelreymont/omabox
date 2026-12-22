@@ -4141,6 +4141,7 @@ variable REMAINING
    MATCH LOCAL:delete-directory-outcome
       deleted OF s" deleted" ENDOF
       already-absent OF s" already-absent" ENDOF
+      occupied OF s" occupied" ENDOF
       fresh-observation OF s" fresh-observation" ENDOF
    ;MATCH ;
 
@@ -4158,7 +4159,7 @@ variable REMAINING
    {: root:fd :}
    root s" parent/child" s" created" MKDIR
    root s" parent/child" s" already-present" MKDIR
-   root s" parent" s" fresh-observation" RMDIR
+   root s" parent" s" occupied" RMDIR
    root s" parent/child" s" deleted" RMDIR
    root s" parent" s" deleted" RMDIR
    s" occupied" s" preserved bytes" PUT-FILE

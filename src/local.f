@@ -5180,10 +5180,11 @@ ENUM create-directory-outcome
    created already-present fresh-observation
 ;ENUM
 
-\ What removing an empty directory came to: removed, already absent, or
-\ an entry that is not one or not empty, which a fresh scan observes.
+\ What removing an empty directory came to: removed, already absent, a
+\ directory that still holds entries, which stays, or an entry that is not
+\ a directory, which a fresh scan observes.
 ENUM delete-directory-outcome
-   deleted already-absent fresh-observation
+   deleted already-absent occupied fresh-observation
 ;ENUM
 
 private
@@ -5226,10 +5227,10 @@ private
    then
    dir name p EXISTING-DIRECTORY ;
 
-\ Whether a failed rmdir found an entry that is not an empty directory.
+\ Whether a failed rmdir found a directory that still holds entries.
 : OCCUPIED-DIRECTORY? ( n -- bool )
    {: e:n :}
-   e FS:ENOTEMPTY = e FS:EEXIST = or e FS:ENOTDIR = or e FS:EISDIR = or ;
+   e FS:ENOTEMPTY = e FS:EEXIST = or ;
 
 : REMOVE-DIRECTORY-IN ( fd str str -- delete-directory-outcome )
    {: dir:fd name:str p:str :}
@@ -5239,7 +5240,8 @@ private
    then
    FS:ERRNO {: e:n :}
    e FS:ENOENT = if LOCAL-DELETE--DIRECTORY--OUTCOME:ALREADY-ABSENT exit then
-   e OCCUPIED-DIRECTORY? if
+   e OCCUPIED-DIRECTORY? if LOCAL-DELETE--DIRECTORY--OUTCOME:OCCUPIED exit then
+   e FS:ENOTDIR = e FS:EISDIR = or if
       LOCAL-DELETE--DIRECTORY--OUTCOME:FRESH-OBSERVATION exit
    then
    dir name s" delete empty local directory" p IO-FAILURE-AT ;

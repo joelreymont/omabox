@@ -48,6 +48,9 @@
 \ - an_unlistable_folder_keeps_the_daemon_polling, Rust having none: a
 \   change heard in a folder made unreadable while resting ends the
 \   rest; the pass that cannot list it polls instead of resting
+\ - a_folder_kept_for_an_ignored_file_lets_the_daemon_rest, Rust having
+\   none: a folder deleted on Dropbox that holds a .DS_Store here leaves
+\   no error in the status and the daemon resting
 \ The table against its model, through TEST-FORMAL:HOLDS:
 \ - formal_holds_the_daemon_table, DAEMON-RUN and formal/DaemonRun.tla
 \ Run from the repository root: hb --load src/daemon-test.f </dev/null
@@ -829,6 +832,45 @@ TASK:SEMAPHORE HELD-POLL
    root FS:REMOVE-TREE
    d FS:REMOVE-TREE ;
 
+\ /root/gone on a listing page, tag its entry's tag.
+: GONE-PAGE ( str str ^ARENA:arena -- )
+   {: tag:str k:str ar :}
+   SB-RESET S\" [{\q.tag\q:\q" SB-APPEND tag SB-APPEND
+   S\" \q,\qname\q:\qgone\q,\qid\q:\qid:gone\q,\qpath_lower\q:\q/root/gone\q,\qpath_display\q:\q/root/gone\q}]"
+   SB-APPEND SB$ ar ARENA:COPY k false TEST-DROPBOX:PAGE! ;
+
+\ A pass makes Dropbox's folder here; deleted there while it holds an
+\ ignored file, it is kept: that pass completes and the next one rests.
+: KEPT-FOLDER-TO-A-REST ( ^ARENA:arena str str -- )
+   {: car d root:str :}
+   car d root CYCLE-RUN {: x :}
+   [: NAP ;] x RUN-WAIT !
+   TEST-DROPBOX:RESET
+   s" folder" s" cursor-1" car GONE-PAGE
+   s" deleted" s" cursor-2" car GONE-PAGE
+   s" []" s" cursor-3" false TEST-DROPBOX:PAGE!
+   false 0 TEST-DROPBOX:POLL!
+   root s" gone/.DS_Store" car TEST-CLIENT:INSIDE {: kept:str :}
+   AT-SYNCING x AT-POLLING STEP-TO
+   kept s" finder" FS:WRITE-ALL
+   x AT-SYNCING STEP-TO x AT-POLLING STEP-TO
+   x AT-SYNCING STEP-TO x AT-RESTING STEP-TO
+   d S\" \qlast_error\q:null" car STATUS-HAS
+   d S\" \qphase\q:\qwaiting\q" car STATUS-HAS
+   x AT-RESTING STEP-TO drop
+   kept FS:EXISTS? TTRUE
+   NAPS @ 0 T= ;
+
+: A-FOLDER-KEPT-FOR-AN-IGNORED-FILE-LETS-THE-DAEMON-REST
+   ( ^ARENA:arena -- )
+   {: ar :}
+   s" a_folder_kept_for_an_ignored_file_lets_the_daemon_rest" T-LABEL
+   ar CASE-DIR {: d:str :}
+   ar CASE-DIR {: root:str :}
+   [: d root KEPT-FOLDER-TO-A-REST ;] WITH-CASE
+   root FS:REMOVE-TREE
+   d FS:REMOVE-TREE ;
+
 \ The cases that need no Dropbox, then those against the fake.
 : RUN-SERVED ( ^ARENA:arena -- )
    {: ar :}
@@ -842,7 +884,8 @@ TASK:SEMAPHORE HELD-POLL
    0 NAPS ! ar A-LOCAL-CHANGE-ENDS-THE-REST
    0 NAPS ! ar A-DUE-WATCH-ENDS-THE-REST
    0 NAPS ! ar POLLING-IGNORES-LOCAL-CHANGES
-   0 NAPS ! ar AN-UNLISTABLE-FOLDER-KEEPS-THE-DAEMON-POLLING ;
+   0 NAPS ! ar AN-UNLISTABLE-FOLDER-KEEPS-THE-DAEMON-POLLING
+   0 NAPS ! ar A-FOLDER-KEPT-FOR-AN-IGNORED-FILE-LETS-THE-DAEMON-REST ;
 
 \ AUTH reads its credential from a directory under TMPDIR.
 : RUN-CASES ( ^ARENA:arena -- )

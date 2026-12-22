@@ -69,9 +69,15 @@ inventory that holds nothing beneath the path, that no step deletes a Dropbox
 folder still holding an entry or content the local side never synchronized,
 that a locally deleted directory returns only holding, or about to hold,
 Dropbox content the user never deleted, and that an unraced deletion propagates
-completely while a raced one settles with the payload preserved on both sides. Effects and journal
-completions are separate steps, so replay after a crash between them is
-covered. `DropboxClient::delete_folder` realizes the probe-then-delete step.
+completely while a raced one settles with the payload preserved on both sides.
+It also checks the other direction, that client deleting the directory while the
+local folder may hold an entry sync ignores: no step removes the local folder
+while it holds anything, and the deletion settles with the folder and its
+baseline gone, its plan blocked while the ignored entry stays, or the folder
+back on Dropbox. A deletion on Dropbox after the local one is not covered.
+Effects and journal completions are separate steps, so replay after a crash
+between them is covered. `DropboxClient::delete_folder` realizes the
+probe-then-delete step.
 
 `RemoteLifecycle` checks one plan's operations replayed against Dropbox one
 pass at a time: a completed operation passes, a pending one is sent, and a

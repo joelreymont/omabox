@@ -259,13 +259,41 @@ ARENA SLOTS JOURNAL:journal
    s" blocked sync: " why ar BLOCKAGE$ ar CAT
    s" ; retry is scheduled" ar CAT ;
 
+: KEPT-HERE$ ( -- str )
+   s" deleted on Dropbox, kept here: its local folder still holds entries, such as files Omabox ignores; retry is scheduled" ;
+
+\ Whether a plan of ops blocked for why is a folder's local delete that
+\ found it occupied; JOURNAL:LIVE-TALLY leaves the same plans out.
+: KEPT-HERE?
+   ( MODEL:blockage ^VEC:vector<JOURNAL:planned-operation> -- bool )
+   {: why ops :}
+   why MATCH MODEL:blockage
+      unsupported-file-size OF false ENDOF
+      remote-rejected OF drop false ENDOF
+      download-unavailable OF drop false ENDOF
+      download-verification-failed OF false ENDOF
+      stage-occupied OF false ENDOF
+      local-object-in-way OF true ENDOF
+      remote-object OF false ENDOF
+      conflict-copy-occupied OF false ENDOF
+   ;MATCH 0= if false exit then
+   ops 0 VEC:AT @ JOURNAL-PLANNED--OPERATION:UNMAKE {: id at o s :}
+   o MODEL-OPERATION:DELETE-LOCAL-DIRECTORY MODEL:OPERATION= ;
+
+: PLAN-BLOCKED$
+   ( MODEL:blockage ^VEC:vector<JOURNAL:planned-operation> ^ARENA:arena
+     -- str )
+   {: why ops ar :}
+   why ops KEPT-HERE? if KEPT-HERE$ exit then
+   why ar BLOCKED-DETAIL ;
+
 : BLOCKED+ ( JOURNAL:plan-record ^ARENA:arena ^VEC:vector<entry> -- )
    {: plan ar v :}
    plan JOURNAL-PLAN--RECORD:UNMAKE {: id path ops s :}
    path MODEL:EXCLUDED? if exit then
    s MATCH JOURNAL:plan-status
       pending OF ENDOF
-      blocked OF drop {: why :} path why ar BLOCKED-DETAIL ar v ENTRY+
+      blocked OF drop {: why :} path why ops ar PLAN-BLOCKED$ ar v ENTRY+
       ENDOF
       completed OF ENDOF
    ;MATCH ;

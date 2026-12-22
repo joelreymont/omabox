@@ -668,8 +668,8 @@ ENUM apply-event done blocked ;ENUM
 public
 
 \ Rust's local_object_blocks_replay, of a code and its errno: an object
-\ at the path that replay cannot act on blocks the plan; any other
-\ failure passes up.
+\ at the path that replay cannot act on blocks the plan, or retires a
+\ directory's delete; any other failure passes up.
 : LOCAL-OBJECT? ( n n -- bool )
    {: code:n e:n :}
    code LOCAL:E-UNSUPPORTED = if true exit then
@@ -715,22 +715,30 @@ private
    code 0= if r MADE exit then
    drop r code LOCAL-OBJECT ;
 
+\ An occupied directory blocks its plan: a scan never sees the entries it
+\ ignores, so a fresh one would plan the same removal again.
 : REMOVED
    ( LOCAL:delete-directory-outcome ^pass -- apply-event )
    {: r :}
    MATCH LOCAL:delete-directory-outcome
       deleted OF MODEL-BASELINE:ABSENT r FINAL ENDOF
       already-absent OF MODEL-BASELINE:ABSENT r FINAL ENDOF
+      occupied OF
+         r RUN-PATH REPLAY-REPLAY--BLOCKED:LOCAL-OBJECT r BLOCKED
+      ENDOF
       fresh-observation OF r STALE ENDOF
    ;MATCH ;
 
+\ Only an occupied directory blocks its plan: an object on the way to it
+\ retires the plan, as the next scan reads the path as unknown or absent.
 : DELETE-DIRECTORY ( ^pass -- apply-event )
    {: r :}
    LOCAL-DELETE--DIRECTORY--OUTCOME:DELETED
    [: DROP-REMOVED [: r PASS-ROOT @ r RUN-TARGET LOCAL:DELETE-DIRECTORY-AT ;]
       ['] LOCAL-OBJECT? LOCAL:WITH-CONVERTS ;] catch {: code:n :}
    code 0= if r REMOVED exit then
-   drop r code LOCAL-OBJECT ;
+   drop code FS:ERRNO LOCAL-OBJECT? 0= if code throw then
+   r STALE ;
 
 : CHANGED ( option<DROPBOX:hash> ^pass -- apply-event )
    {: actual r :}
