@@ -120,6 +120,8 @@ overflows or it refuses, and hourly.
   `MutationLifecycle` what a local operation's apply does.
 - **`RECONCILE:PASS`** answers `complete` with its counts, `fresh` (rescan) or
   `root-changed`; a Dropbox answer that ends it is in the link, as `REPLAY`'s.
+  Apart from Rust, a path that changed since the scan is left out of that
+  pass, which syncs the others before it answers `fresh`.
   `DAEMON` validates the account, not the pass. Apart from Rust, a download
   refused `locked` blocks its path, and so does a directory collision's copy
   that Dropbox refuses or that fails verification, with every path beneath

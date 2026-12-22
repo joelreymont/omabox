@@ -421,6 +421,26 @@
 \ - A-DELETE-A-DELTA-OMITS-STAYS-DELETED: a file and a folder deleted here,
 \   then on Dropbox, do not come back, and the delta that lists their
 \   deletion changes nothing.
+\ A file written during every pass, after its scan, against the fake
+\ Dropbox; each such pass answers fresh:
+\ - A-FILE-WRITTEN-IN-EVERY-PASS-HOLDS-UP-NO-OTHER: files new and edited
+\   here, new and deleted on Dropbox, before and after it in key order,
+\   sync in the first pass, which keeps a conflict block no path left
+\   waiting; it uploads nothing of the busy file until a pass finds it
+\   quiet.
+\ - A-DELETED-FOLDER-KEEPS-THE-FILE-BEING-WRITTEN-IN-IT: of a folder
+\   deleted on Dropbox the unedited file goes, and the busy one stays with
+\   its folder, no conflict decided on the bytes scanned; once quiet, its
+\   conflict's copy holds its last bytes.
+\ - A-LIVE-DOWNLOAD-SPARES-THE-FILE-BEING-WRITTEN: a pending download over
+\   the busy file stays pending and installs nothing; once quiet it ends as
+\   a conflict.
+\ - A-FILE-RENAMED-ASIDE-HOLDS-ONLY-THE-PATHS-BENEATH-IT: a local file
+\   renamed aside for Dropbox's folder leaves the folder's file to the next
+\   pass, while a file past it uploads.
+\ - A-PLAN-AT-A-NEW-COLLISION-GOES-AND-HOLDS-THE-PATHS-BENEATH-IT: so does
+\   a pending download over a local file where Dropbox now has a folder;
+\   the next pass renames the file aside.
 \ The root and exclusions against the fake Dropbox, Rust's tests of the
 \ same names:
 \ - replaced_local_root_never_replays_pending_deletion
@@ -8869,6 +8889,229 @@ TYPED-VARIABLE RACED str
    ar A-CHILD-CREATED-AFTER-THE-SCAN-IS-KEPT-AND-THE-NEXT-PASS-UPLOADS-IT
    ar NONEMPTY-DIRECTORY-DELETE-REOBSERVES-AND-SYNCS-THE-NEW-CHILD ;
 
+\ ---- a file written during every pass -----------------------------
+
+TYPED-VARIABLE BUSY-FILE str
+variable BUSY-WRITES
+
+\ The bytes the busy file's k-th write leaves; the next write's differ.
+: BUSY$ ( n -- str )
+   1 and 0<> if s" one line logged" exit then
+   s" one line logged, then another" ;
+
+\ The busy file's bytes now.
+: BUSY-NOW$ ( -- str ) BUSY-WRITES @ BUSY$ ;
+
+: BUSY-WRITE ( -- )
+   1 BUSY-WRITES +! BUSY-FILE @ BUSY-NOW$ FS:WRITE-ALL ;
+
+\ The file at path p in the root is the busy one, written once.
+: BUSY-AT ( ^run str -- ) IN-ROOT BUSY-FILE ! 0 BUSY-WRITES ! BUSY-WRITE ;
+
+\ A pass during whose listing, after its scan, the busy file is written.
+: BUSY-PASSED ( ^run str -- outcome )
+   [: BUSY-WRITE ;] TEST-DROPBOX:DURING-LISTING! PASSED ;
+
+: QUIET$ ( -- str ) s" bytes nobody writes" ;
+: BEFORE$ ( -- str ) s" bytes before the edit" ;
+
+\ Quiet files whose keys sort before and after the busy m-busy.log: new
+\ ones here, one edited here, one new on Dropbox and one deleted there.
+: QUIET-BESIDE-BUSY ( ^run -- )
+   {: x :}
+   x RUN-ARENA @ {: ar :}
+   x s" a-new.txt" QUIET$ WRITE-IN
+   x s" b-edited.txt" QUIET$ WRITE-IN
+   x s" b-edited.txt" BEFORE$ s" rev-before" ar REMOTE-FILE SEED-BASELINE
+   s" b-edited.txt" s" rev-before" BEFORE$ ar FILE-AT
+   x s" m-busy.log" BUSY-AT
+   s" p-listed.txt" s" rev-listed" REMOTE$ ar SERVES
+   x s" q-deleted.txt" BEFORE$ WRITE-IN
+   x s" q-deleted.txt" BEFORE$ s" rev-deleted" ar REMOTE-FILE SEED-BASELINE
+   x s" z-new.txt" QUIET$ WRITE-IN
+   BEFORE$ ar IDENTITY {: b:DROPBOX:hash :}
+   REMOTE$ ar IDENTITY {: h:DROPBOX:hash :}
+   [: s" /b-edited.txt" dup s" rev-before" b FILE-JSON+ COMMA+
+      s" /p-listed.txt" dup s" rev-listed" h FILE-JSON+ ;]
+   ar ENTRIES s" cursor-busy" false PAGE ;
+
+\ The next delta lists the three uploads of the first pass.
+: UPLOADS-LISTED ( ^ARENA:arena -- )
+   {: ar :}
+   QUIET$ ar IDENTITY {: h:DROPBOX:hash :}
+   [: s" /a-new.txt" dup s" 01701" h FILE-JSON+ COMMA+
+      s" /b-edited.txt" dup s" 01702" h FILE-JSON+ COMMA+
+      s" /z-new.txt" dup s" 01703" h FILE-JSON+ ;]
+   ar ENTRIES s" cursor-uploads" false PAGE ;
+
+\ The next delta, at cursor k, lists the first pass's one upload.
+: Z-LISTED ( str ^ARENA:arena -- )
+   {: k:str ar :}
+   s" z-new.txt" s" 01701" QUIET$ k ar LISTED-ALONE ;
+
+\ Every quiet file is in sync.
+: QUIET-SYNCED ( ^run -- )
+   {: x :}
+   x s" a-new.txt" BASELINE-KIND$ s" present" T$=
+   x s" b-edited.txt" QUIET$ s" 01702" x RUN-ARENA @ REMOTE-FILE BASELINE-AT
+   x s" p-listed.txt" IN-ROOT FS:EXISTS? TTRUE
+   x s" p-listed.txt" BASELINE-KIND$ s" present" T$=
+   x s" q-deleted.txt" IN-ROOT FS:EXISTS? TFALSE
+   x s" q-deleted.txt" NO-BASELINE? TTRUE
+   x s" z-new.txt" BASELINE-KIND$ s" present" T$= ;
+
+: A-FILE-WRITTEN-IN-EVERY-PASS-HOLDS-UP-NO-OTHER ( ^ARENA:arena -- )
+   {: ar :}
+   s" a file written in every pass holds up no other" T-LABEL
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x QUIET-BESIDE-BUSY
+   x BLOCK-DUE
+   x rec BUSY-PASSED OUTCOME-KIND$ s" fresh" T$=
+   x QUIET-SYNCED
+   x s" m-busy.log" NO-BASELINE? TTRUE
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 3 T=
+   x PENDING-OF VEC:COUNT 0 T=
+   x BLOCKS-OF VEC:COUNT 1 T=
+   ar UPLOADS-LISTED
+   x rec BUSY-PASSED OUTCOME-KIND$ s" fresh" T$=
+   x QUIET-SYNCED
+   x s" m-busy.log" NO-BASELINE? TTRUE
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 3 T=
+   s" cursor-busy" ar EMPTY-PAGE
+   x rec PASSED COMPLETE 1 1 0 COUNTED
+   x BLOCKS-OF VEC:COUNT 0 T=
+   s" /m-busy.log" BUSY-NOW$ ar UPLOAD-SENT
+   x s" m-busy.log" BASELINE-KIND$ s" present" T$=
+   d x STEP-GONE ;
+
+\ The busy file's conflict copy of bytes b.
+: BUSY-COPY ( ^run str -- str )
+   {: x b:str :}
+   x s" gone/busy.txt" LOCAL-CONFLICT--SIDE:LOCAL b COPY-IN-ROOT ;
+
+\ gone, deleted on Dropbox with its files, still holds here a quiet file
+\ as Dropbox last had it and the busy one, edited since.
+: BUSY-IN-A-DELETED-FOLDER ( ^run -- )
+   {: x :}
+   x RUN-ARENA @ {: ar :}
+   x s" gone" MKDIR-IN
+   x s" gone" SEED-DIRECTORY-BASELINE
+   x s" gone/busy.txt" BUSY-AT
+   x s" gone/busy.txt" BEFORE$ s" rev-busy" ar REMOTE-FILE SEED-BASELINE
+   x s" gone/quiet.txt" BEFORE$ WRITE-IN
+   x s" gone/quiet.txt" BEFORE$ s" rev-quiet" ar REMOTE-FILE SEED-BASELINE
+   x s" z-new.txt" QUIET$ WRITE-IN
+   s" cursor-gone" ar EMPTY-PAGE s" cursor-gone" ar Z-LISTED ;
+
+: A-DELETED-FOLDER-KEEPS-THE-FILE-BEING-WRITTEN-IN-IT ( ^ARENA:arena -- )
+   {: ar :}
+   s" a deleted folder keeps the file being written in it" T-LABEL
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x BUSY-IN-A-DELETED-FOLDER
+   BUSY-NOW$ {: scanned:str :}
+   x rec BUSY-PASSED OUTCOME-KIND$ s" fresh" T$=
+   x s" gone/quiet.txt" IN-ROOT FS:EXISTS? TFALSE
+   x s" z-new.txt" BASELINE-KIND$ s" present" T$=
+   BUSY-FILE @ BUSY-NOW$ HOLDS-BYTES
+   x scanned BUSY-COPY FS:EXISTS? TFALSE
+   x CONFLICTS-OF VEC:COUNT 0 T=
+   x s" gone" FOLDER-BASELINE-AT
+   x s" gone/busy.txt" BEFORE$ s" rev-busy" ar REMOTE-FILE BASELINE-AT
+   x rec PASSED drop
+   BUSY-FILE @ BUSY-NOW$ HOLDS-BYTES
+   x BUSY-NOW$ BUSY-COPY BUSY-NOW$ HOLDS-BYTES
+   x CONFLICTS-OF VEC:COUNT 1 T=
+   d x STEP-GONE ;
+
+\ The live plan's download finds the busy file edited, so the walk plans
+\ a conflict whose copy the next write stops.
+: A-LIVE-DOWNLOAD-SPARES-THE-FILE-BEING-WRITTEN ( ^ARENA:arena -- )
+   {: ar :}
+   s" a live download spares the file being written" T-LABEL
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" cursor-overtaken" DOWNLOAD-OVERTAKEN
+   x s" replace.txt" BUSY-AT
+   x s" z-new.txt" QUIET$ WRITE-IN
+   x rec BUSY-PASSED OUTCOME-KIND$ s" fresh" T$=
+   x s" z-new.txt" BASELINE-KIND$ s" present" T$=
+   BUSY-FILE @ BUSY-NOW$ HOLDS-BYTES
+   x CONFLICTS-OF VEC:COUNT 0 T=
+   x PENDING-OF VEC:COUNT 1 T=
+   s" cursor-overtaken" ar Z-LISTED
+   x rec PASSED COMPLETE COPY-CONFLICTS 1 T=
+   BUSY-FILE @ BUSY-NOW$ HOLDS-BYTES
+   x PENDING-OF VEC:COUNT 0 T=
+   d x STEP-GONE ;
+
+\ Dropbox's folder node with a file in it, on the one listing page.
+: NODE-TREE-LISTED ( ^ARENA:arena -- )
+   {: ar :}
+   s" node/inner.txt" s" rev-inner" REMOTE$ ar SERVES
+   REMOTE$ ar IDENTITY {: h:DROPBOX:hash :}
+   [: s" /node" dup FOLDER-JSON+ COMMA+
+      s" /node/inner.txt" dup s" rev-inner" h FILE-JSON+ ;]
+   ar ENTRIES s" cursor-node-tree" false PAGE
+   s" cursor-node-tree" ar Z-LISTED ;
+
+: A-FILE-RENAMED-ASIDE-HOLDS-ONLY-THE-PATHS-BENEATH-IT ( ^ARENA:arena -- )
+   {: ar :}
+   s" a file renamed aside holds only the paths beneath it" T-LABEL
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   ar NODE-TREE-LISTED
+   x s" node" LOCAL-FILE$ WRITE-IN
+   x s" z-new.txt" QUIET$ WRITE-IN
+   s" local file" LOCAL-FILE$ s" " ar NODE-COPY {: v:str :}
+   x rec PASSED OUTCOME-KIND$ s" fresh" T$=
+   x v IN-ROOT LOCAL-FILE$ HOLDS-BYTES
+   x s" z-new.txt" BASELINE-KIND$ s" present" T$=
+   x s" node" IN-ROOT FS:EXISTS? TFALSE
+   x PENDING-OF VEC:COUNT 0 T=
+   DOWNLOAD$ TEST-DROPBOX:CALLS 0 T=
+   x rec PASSED COMPLETE drop
+   x s" node/inner.txt" IN-ROOT REMOTE$ HOLDS-BYTES
+   x v BASELINE-KIND$ s" present" T$=
+   d x STEP-GONE ;
+
+\ A pending download over the local file node, where Dropbox now has a
+\ folder: the pass retires the plan, and the next renames the file aside.
+: A-PLAN-AT-A-NEW-COLLISION-GOES-AND-HOLDS-THE-PATHS-BENEATH-IT
+   ( ^ARENA:arena -- )
+   {: ar :}
+   s" a plan at a new collision goes and holds the paths beneath it" T-LABEL
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   ar NODE-TREE-LISTED
+   x s" node" LOCAL-FILE$ WRITE-IN
+   x s" node" STALE-INSTALL
+   x s" z-new.txt" QUIET$ WRITE-IN
+   x rec PASSED OUTCOME-KIND$ s" fresh" T$=
+   x s" node" IN-ROOT LOCAL-FILE$ HOLDS-BYTES
+   x s" node/inner.txt" NO-BASELINE? TTRUE
+   x PENDING-OF VEC:COUNT 0 T=
+   x BLOCKED-OF VEC:COUNT 0 T=
+   x s" z-new.txt" BASELINE-KIND$ s" present" T$=
+   x rec PASSED OUTCOME-KIND$ s" fresh" T$=
+   s" local file" LOCAL-FILE$ s" " ar NODE-COPY {: v:str :}
+   x v IN-ROOT LOCAL-FILE$ HOLDS-BYTES
+   d x STEP-GONE ;
+
+: BUSY-FILE-CASES ( ^ARENA:arena -- )
+   {: ar :}
+   ar A-FILE-WRITTEN-IN-EVERY-PASS-HOLDS-UP-NO-OTHER
+   ar A-DELETED-FOLDER-KEEPS-THE-FILE-BEING-WRITTEN-IN-IT
+   ar A-LIVE-DOWNLOAD-SPARES-THE-FILE-BEING-WRITTEN
+   ar A-FILE-RENAMED-ASIDE-HOLDS-ONLY-THE-PATHS-BENEATH-IT
+   ar A-PLAN-AT-A-NEW-COLLISION-GOES-AND-HOLDS-THE-PATHS-BENEATH-IT ;
+
 \ ---- the root and exclusions against the fake Dropbox ---------------
 
 : UNROOTED-PASS? ( outcome -- bool )
@@ -9432,7 +9675,7 @@ TYPED-VARIABLE STAND-IN-UPLOAD str
       ar CONFLICTS-CASES ar RESTRICTED-CASES ar REFUSED-DELETES-CASES
       ar EDITS-AND-DIRECTORIES-CASES ar CASE-COLLISION-PASS-CASES
       ar DIRECTORY-COLLISION-CASES ar DIRECTORY-DELETION-CASES
-      ar ROOT-AND-EXCLUSIONS-CASES ;]
+      ar BUSY-FILE-CASES ar ROOT-AND-EXCLUSIONS-CASES ;]
    [: TEST-CLIENT:MAIN @ DROPBOX:CLOSE ;]
    finally ;
 

@@ -3364,6 +3364,12 @@ ARENA PLANNINGS planning
    {: pl k :}
    k OWN-ARTIFACT? 0= if 1 pl PLANNING-HELD +! then ;
 
+\ Holds a collision's path and, for the rest of the walk, its subtree.
+: HOLD-TREE ( ^planning MODEL:key -- )
+   {: pl k :}
+   k pl PASS-ARENA COPY-KEY pl PLANNING-COLLISIONS @ VEC:PUSH !
+   pl k HELD+ ;
+
 \ Records the batch's no-ops and plans; a path whose live plan was kept is held.
 : RECORD-BATCH ( ^planning -- )
    {: pl :}
@@ -3722,7 +3728,7 @@ ENUM live-step held superseded fresh root-changed ;ENUM
       blocked OF {: why :} pl k plan why LIVE-BLOCKED ENDOF
       conflicted OF {: c :} pl k path plan c LIVE-CONFLICT ENDOF
       collided OF
-         drop pl plan SUPERSEDE construct live-step fresh
+         drop pl plan SUPERSEDE pl k HOLD-TREE construct live-step fresh
       ENDOF
    ;MATCH ;
 
@@ -3875,19 +3881,16 @@ FSM:DEFINE CONFLICT-PLACEMENT ( ^placement ) placement-state placement-start
    x construct placement-state deciding CONFLICT-PLACEMENT
    x PLACEMENT-ANSWER @ ;
 
-\ A collision whose copy is blocked holds its path and its subtree.
+\ A collision whose copy is blocked, or whose path is to be observed
+\ again, is held.
 : NEW-COLLISION
    ( ^planning MODEL:key MODEL:path MODEL:collision -- pass-event )
    {: pl k path col :}
    pl PLANNING-RUN @ path col PREPARE-DIRECTORY-COLLISION
    MATCH prepared-collision
       root-changed OF construct pass-event root-changed ENDOF
-      fresh OF construct pass-event fresh ENDOF
-      blocked OF
-         drop k pl PASS-ARENA COPY-KEY
-         pl PLANNING-COLLISIONS @ VEC:PUSH !
-         pl k HELD+ construct pass-event ok
-      ENDOF
+      fresh OF pl k HOLD-TREE construct pass-event fresh ENDOF
+      blocked OF drop pl k HOLD-TREE construct pass-event ok ENDOF
       plan OF {: plan :} pl path plan PUSH-PLAN ENDOF
    ;MATCH ;
 
@@ -3926,6 +3929,20 @@ FSM:DEFINE CONFLICT-PLACEMENT ( ^placement ) placement-state placement-start
    loop
    false ;
 
+\ A path that changed since the scan is left out and the walk goes on, as
+\ every path is decided on its own and a collision's subtree is held. fresh
+\ is kept as planning's answer, which APPLY gives once the rest is applied.
+: LEFT-OUT ( pass-event ^planning -- pass-event )
+   {: pl :}
+   MATCH pass-event
+      ok OF construct pass-event ok ENDOF
+      fresh OF
+         construct pass-event fresh pl PLANNING-ANSWER !
+         construct pass-event ok
+      ENDOF
+      root-changed OF construct pass-event root-changed ENDOF
+   ;MATCH ;
+
 \ A path beneath a held collision is held, its live plan kept; any other
 \ decision is acted on: its live plan's step, else a new one.
 : DECIDE ( ^planning path-decision -- pass-event )
@@ -3936,7 +3953,7 @@ FSM:DEFINE CONFLICT-PLACEMENT ( ^placement ) placement-state placement-start
    pl pd DECISION-KEY pl ARENA-OF FIND-LIVE MATCH option
       none OF pl pd NEW-DECISION ENDOF
       some OF {: plan :} pl pd pl pd plan LIVE-DECISION AFTER-LIVE ENDOF
-   ;MATCH ;
+   ;MATCH pl LEFT-OUT ;
 
 : OK? ( pass-event -- bool )
    MATCH pass-event
@@ -4038,12 +4055,13 @@ FSM:DEFINE CONFLICT-PLACEMENT ( ^placement ) placement-state placement-start
    pl kp d pl ar PATH-DECISION-OF live FILE-DECISION ;
 
 \ The walk's visitor at a key: the deferred deletes it has passed, then
-\ the key; false once planning ends early, its answer kept.
+\ the key; false once the root changed, that answer kept.
 : KNOWN-STEP ( JOURNAL:known-path ^planning -- bool )
    {: kp pl :}
    pl kp KNOWN-KEY DECIDE-PASSED
    dup OK? if drop kp pl DECIDE-KNOWN then
-   dup pl PLANNING-ANSWER ! OK? ;
+   dup OK? if drop true exit then
+   pl PLANNING-ANSWER ! false ;
 
 \ Decides each unsettled key once, in key order, then the deferred deletes; the
 \ skipped settled keys are no-ops, as no published scan keeps an excluded one.
@@ -4051,8 +4069,11 @@ FSM:DEFINE CONFLICT-PLACEMENT ( ^placement ) placement-state placement-start
    {: pl :}
    pl JOURNAL-OF pl ARENA-OF [: pl KNOWN-STEP ;]
    JOURNAL:EACH-UNSETTLED-PATH pl PLANNING-NOOP-COUNT +!
-   pl PLANNING-ANSWER @ dup OK? 0= if exit then
-   drop pl DECIDE-REST ;
+   pl PLANNING-ANSWER @ MATCH pass-event
+      ok OF pl DECIDE-REST ENDOF
+      fresh OF pl DECIDE-REST ENDOF
+      root-changed OF construct pass-event root-changed ENDOF
+   ;MATCH ;
 
 \ Whether this pass left the key waiting.
 : WAITING? ( ^planning MODEL:key -- bool )
@@ -4073,14 +4094,19 @@ FSM:DEFINE CONFLICT-PLACEMENT ( ^placement ) placement-state placement-start
       pl k WAITING? 0= if pl JOURNAL-OF k JOURNAL:UNBLOCK-CONFLICT then
    loop ;
 
-\ The last batch recorded, then the conflict blocks this pass left.
+\ Whether planning left a path out, so that the pass asks a new scan.
+: LEFT? ( ^planning -- bool ) PLANNING-ANSWER @ OK? 0= ;
+
+\ The last batch recorded, then the conflict blocks this pass left. With a
+\ path left out they all stay: STALE-BLOCKS would take that path's too.
 : RECORD-PLANNING ( ^planning -- )
    {: pl :}
    pl RECORD-BATCH
-   pl STALE-BLOCKS ;
+   pl LEFT? 0= if pl STALE-BLOCKS then ;
 
 \ Every known path decided and prepared, the no-ops and plans recorded a batch
-\ at a time; an early end leaves the last batch unrecorded.
+\ at a time; ok though paths were left out, root-changed with the last batch
+\ unrecorded.
 : PLAN-IN ( ^planning -- pass-event )
    {: pl :}
    epoch-seconds pl PLANNING-NOW !
@@ -4218,13 +4244,14 @@ ENUM pass-state DERIVE eq
    x PASS-RUN @ PLAN-PATHS {: pl ev :}
    pl x PASS-PLANNING ! ev ;
 
+\ fresh when a replayed plan went stale or planning left a path out.
 : APPLY ( ^pass -- pass-event )
    {: x :}
    x PASS-RUN @ REPLAY-STEP MATCH replay-step
       root-changed OF construct pass-event root-changed ENDOF
       report OF {: n fresh:bool :}
          n x PASS-APPLIED !
-         fresh if
+         fresh x PASS-PLANNING @ LEFT? or if
             construct pass-event fresh
          else
             construct pass-event ok

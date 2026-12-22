@@ -1,12 +1,13 @@
 -------------------------- MODULE ConflictPlacement --------------------------
 \* One new conflict's step, CONFLICT-PLACEMENT in src/reconcile.f, then the
-\* sweep STALE-BLOCKS runs once planning answered ok. The conflict may be
+\* sweep STALE-BLOCKS runs once planning left no path out. The conflict may be
 \* recorded already, and its path may hold a block whose retry time has
 \* come (due) or not (early). Placing the copies may record them (placed),
 \* find a copy name or stage place taken, find any other blockage
 \* (refused), find the source changed (changed) or the root gone
 \* (unrooted). Waiting is the key on the pass's waiting vector, which the
-\* sweep reads. A pass that answers fresh or root-changed never sweeps.
+\* sweep reads. A pass whose planning leaves a path out, or finds the root
+\* changed, never sweeps.
 
 Starts == {"recorded", "early", "open"}
 Ends == {"placed", "taken", "refused", "changed", "unrooted"}
@@ -117,7 +118,7 @@ RowLeftWhenWaiting ==
         /\ how \in {"taken", "early"} => row = "early"
 
 \* Of the steps that prepared copies only taken writes a row, which matters
-\* where no sweep follows: a crash, or a pass another path ends early.
+\* where no sweep follows: a crash, a changed root or a path left out.
 OnlyTakenWrites ==
     how \in {"placed", "refused", "changed", "unrooted"} => row # "early"
 
