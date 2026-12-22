@@ -491,6 +491,21 @@
 \ - A-REPLACEMENT-REFUSED-HALF-MADE-ENDS-THE-PASS: a replacement that ended
 \   with its file moved to its guard and its stage gone, ro/ then
 \   read-only, throws E-IO; ro/ writable, the next pass finishes it.
+\ An entry that takes a file's place just before a pending delete or
+\ replacement moves the file aside, set at the guard by the sync after the
+\ move, Dropbox holding the baseline's file:
+\ - A-FOLDER-IN-A-DELETED-FILES-PLACE-KEEPS-ITS-NAME and
+\   A-FOLDER-IN-A-REPLACED-FILES-PLACE-KEEPS-ITS-NAME: the folder is back at
+\   its name in the pass, no guard left and nothing sent, and the next pass
+\   keeps Dropbox's file beside it.
+\ - A-SYMLINK-IN-A-DELETED-FILES-PLACE-KEEPS-ITS-NAME and
+\   A-SYMLINK-IN-A-REPLACED-FILES-PLACE-KEEPS-ITS-NAME: so is a symlink,
+\   which blocks the plan.
+\ - AN-UNREADABLE-FILE-IN-A-DELETED-FILES-PLACE-KEEPS-ITS-NAME: so is a
+\   file Omabox cannot read.
+\ - A-FOLDER-THAT-CANNOT-GO-BACK-ENDS-THE-PASS: the root read-only by then,
+\   the pass throws E-IO, the plan pending and nothing sent; the root
+\   writable, the next pass puts the folder back.
 \ The root and exclusions against the fake Dropbox, Rust's tests of the
 \ same names:
 \ - replaced_local_root_never_replays_pending_deletion
@@ -9827,6 +9842,193 @@ TYPED-VARIABLE DENYING str
    ar A-ROOT-THAT-REFUSES-A-DOWNLOAD-ENDS-THE-PASS
    ar A-REPLACEMENT-REFUSED-HALF-MADE-ENDS-THE-PASS ;
 
+\ ---- an entry in a file's place as the file moves aside -------------
+
+: BOTH-SIDES$ ( -- str ) s" bytes on both sides" ;
+
+: GUARD? ( str -- bool )
+   {: q:str :}
+   q s" .omabox-deleted-" STR:STARTS-WITH?
+   q s" .omabox-displaced-" STR:STARTS-WITH? or ;
+
+\ The guard in the root, empty with none: it sorts before the cases' other
+\ names.
+: ROOT-GUARD$ ( ^run -- str )
+   {: x :}
+   x ROOT-NAMES$ 10 0 STR:SPLIT-NEXT 0= if 2drop s" " exit then
+   drop {: q:str :}
+   q GUARD? if q x RUN-ARENA @ ARENA:COPY else s" " then ;
+
+\ What makes the user's entry at a name in the root, and how often it ran.
+TYPED-VARIABLE SWAP-IN [ ^run str -- ]
+variable SWAPS
+
+\ The first sync that finds a guard follows the file's move there and comes
+\ before the look at what moved: the user's entry takes the file's place at
+\ the guard, as it would have moved had it taken it at the file's name.
+: SYNC-AS-SWAPPED ( ^run fd -- )
+   {: x f:fd :}
+   x ROOT-GUARD$ {: g:str :}
+   g STR:LEN 0<> SWAPS @ 0= and if
+      1 SWAPS +!
+      x g IN-ROOT FS:REMOVE-FILE
+      x g SWAP-IN @ execute
+   then
+   f FD:SYNC ;
+
+\ A pass during which q makes the user's entry.
+: PASSED-AS-SWAPPED ( ^run str [ ^run str -- ] -- outcome )
+   {: x rec:str q :}
+   x RACED-RUN ! q SWAP-IN ! 0 SWAPS !
+   [: RACED-RUN @ swap SYNC-AS-SWAPPED ;] LOCAL:SYNC-WITH
+   [: x rec PASSED ;] [: LOCAL:SYNC-INSTALL ;] finally
+   SWAPS @ 1 T= ;
+
+: FOLDER-IN ( ^run str -- )
+   {: x g:str :}
+   x RUN-ARENA @ {: ar :}
+   x g MKDIR-IN
+   x RUN-ROOT @ g s" /inner.txt" ar JOIN-BYTES INNER$ ar WRITE-AT ;
+
+: LINK-IN ( ^run str -- ) s" elsewhere" LINKS-TO ;
+
+: UNREADABLE-IN ( ^run str -- )
+   {: x g:str :}
+   x g INNER$ WRITE-IN
+   x g IN-ROOT 0 FS:CHMOD-MODE ;
+
+\ The folder, in a root that then lets no name change.
+: FOLDER-STUCK-IN ( ^run str -- )
+   {: x g:str :}
+   x g FOLDER-IN
+   x RUN-ROOT @ NO-WRITES FS:CHMOD-MODE ;
+
+\ node's delete here, and its replacement by a verified stage.
+: NODE-DELETING ( ^run -- )
+   {: x :}
+   x s" node" BOTH-SIDES$ x RUN-ARENA @ IDENTITY
+   MODEL-OPERATION:DELETE-LOCAL OPERATION-AT ;
+
+: NODE-REPLACING ( ^run -- )
+   {: x :}
+   x RUN-ARENA @ {: ar :}
+   x [: x s" node" NEWER$ PRESTAGED ;] IN-ACTIVE-ROOT
+   x s" node" NEWER$ s" rev-newer" ar REMOTE-FILE
+   BOTH-SIDES$ ar IDENTITY REPLACING drop ;
+
+\ The file node, its baseline and Dropbox's one: were it read as deleted
+\ here, the pass would delete Dropbox's.
+: NODE-ON-BOTH-SIDES ( ^run -- )
+   {: x :}
+   x RUN-ARENA @ {: ar :}
+   s" rev-kept" BOTH-SIDES$ s" node-listed" ar NODE-LISTED
+   s" node-again" ar EMPTY-PAGE
+   x s" node" BOTH-SIDES$ WRITE-IN
+   x s" node" BOTH-SIDES$ s" rev-kept" ar REMOTE-FILE SEED-BASELINE ;
+
+\ The pass sent Dropbox nothing and left no guard.
+: NODE-UNSENT ( ^run -- )
+   {: x :}
+   x ROOT-GUARD$ s" " T$=
+   TEST-DROPBOX:SEEN$ s" /2/files/list_folder" T$= ;
+
+\ The folder is back at node in the pass, which retires the plan; the next
+\ keeps Dropbox's file beside it.
+: FOLDER-KEEPS-NODE ( ^run str -- )
+   {: x rec:str :}
+   x rec [: FOLDER-IN ;] PASSED-AS-SWAPPED OUTCOME-KIND$ s" fresh" T$=
+   x NODE-UNSENT
+   x s" node/inner.txt" IN-ROOT INNER$ HOLDS-BYTES
+   x PENDING-OF VEC:COUNT 0 T=
+   x rec PASSED COMPLETE drop
+   x s" node/inner.txt" IN-ROOT INNER$ HOLDS-BYTES
+   s" Dropbox file" BOTH-SIDES$ s" " x RUN-ARENA @ NODE-COPY {: v:str :}
+   x v IN-ROOT BOTH-SIDES$ HOLDS-BYTES
+   x s" node" BASELINE-KIND$ s" directory" T$=
+   x ROOT-GUARD$ s" " T$= ;
+
+\ The symlink is back at node in the pass, which blocks the plan.
+: LINK-KEEPS-NODE ( ^run str -- )
+   {: x rec:str :}
+   x rec [: LINK-IN ;] PASSED-AS-SWAPPED COMPLETE drop
+   x NODE-UNSENT
+   x s" node" IN-ROOT LINK-TARGET$ s" elsewhere" T$=
+   x s" node" BASELINE-KIND$ s" present" T$=
+   x BLOCKED-OF VEC:COUNT 1 T= ;
+
+\ The case n: q run on node, planned by plan.
+: NODE-CASE ( str [ ^run -- ] [ ^run str -- ] ^ARENA:arena -- )
+   {: n:str plan q ar :}
+   n T-LABEL
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x NODE-ON-BOTH-SIDES
+   x plan execute
+   x rec q execute
+   d x STEP-GONE ;
+
+: A-FOLDER-IN-A-DELETED-FILES-PLACE-KEEPS-ITS-NAME ( ^ARENA:arena -- )
+   {: ar :}
+   s" a folder in a deleted file's place keeps its name"
+   [: NODE-DELETING ;] [: FOLDER-KEEPS-NODE ;] ar NODE-CASE ;
+
+: A-FOLDER-IN-A-REPLACED-FILES-PLACE-KEEPS-ITS-NAME ( ^ARENA:arena -- )
+   {: ar :}
+   s" a folder in a replaced file's place keeps its name"
+   [: NODE-REPLACING ;] [: FOLDER-KEEPS-NODE ;] ar NODE-CASE ;
+
+: A-SYMLINK-IN-A-DELETED-FILES-PLACE-KEEPS-ITS-NAME ( ^ARENA:arena -- )
+   {: ar :}
+   s" a symlink in a deleted file's place keeps its name"
+   [: NODE-DELETING ;] [: LINK-KEEPS-NODE ;] ar NODE-CASE ;
+
+: A-SYMLINK-IN-A-REPLACED-FILES-PLACE-KEEPS-ITS-NAME ( ^ARENA:arena -- )
+   {: ar :}
+   s" a symlink in a replaced file's place keeps its name"
+   [: NODE-REPLACING ;] [: LINK-KEEPS-NODE ;] ar NODE-CASE ;
+
+: UNREADABLE-KEEPS-NODE ( ^run str -- )
+   {: x rec:str :}
+   x rec [: UNREADABLE-IN ;] PASSED-AS-SWAPPED COMPLETE drop
+   x NODE-UNSENT
+   x s" node" IN-ROOT FS:MODE-PRIVATE-DIR FS:CHMOD-MODE
+   x s" node" IN-ROOT INNER$ HOLDS-BYTES
+   x BLOCKED-OF VEC:COUNT 1 T= ;
+
+: AN-UNREADABLE-FILE-IN-A-DELETED-FILES-PLACE-KEEPS-ITS-NAME
+   ( ^ARENA:arena -- )
+   {: ar :}
+   LOCAL:EUID 0= if exit then
+   s" an unreadable file in a deleted file's place keeps its name"
+   [: NODE-DELETING ;] [: UNREADABLE-KEEPS-NODE ;] ar NODE-CASE ;
+
+: STUCK-FOLDER-ENDS-THE-PASS ( ^run str -- )
+   {: x rec:str :}
+   [: [: x rec [: FOLDER-STUCK-IN ;] PASSED-AS-SWAPPED drop ;]
+      LOCAL:E-IO TTHROWSQ ;]
+   [: x RUN-ROOT @ FS:MODE-PRIVATE-DIR FS:CHMOD-MODE ;] finally
+   TEST-DROPBOX:SEEN$ s" " T$=
+   x PENDING-OF VEC:COUNT 1 T=
+   x rec PASSED OUTCOME-KIND$ s" fresh" T$=
+   x NODE-UNSENT
+   x s" node/inner.txt" IN-ROOT INNER$ HOLDS-BYTES ;
+
+: A-FOLDER-THAT-CANNOT-GO-BACK-ENDS-THE-PASS ( ^ARENA:arena -- )
+   {: ar :}
+   LOCAL:EUID 0= if exit then
+   s" a folder that cannot go back ends the pass"
+   [: NODE-DELETING ;] [: STUCK-FOLDER-ENDS-THE-PASS ;] ar NODE-CASE ;
+
+: MOVED-ASIDE-CASES ( ^ARENA:arena -- )
+   {: ar :}
+   ar A-FOLDER-IN-A-DELETED-FILES-PLACE-KEEPS-ITS-NAME
+   ar A-FOLDER-IN-A-REPLACED-FILES-PLACE-KEEPS-ITS-NAME
+   ar A-SYMLINK-IN-A-DELETED-FILES-PLACE-KEEPS-ITS-NAME
+   ar A-SYMLINK-IN-A-REPLACED-FILES-PLACE-KEEPS-ITS-NAME
+   ar AN-UNREADABLE-FILE-IN-A-DELETED-FILES-PLACE-KEEPS-ITS-NAME
+   ar A-FOLDER-THAT-CANNOT-GO-BACK-ENDS-THE-PASS ;
+
 \ ---- the root and exclusions against the fake Dropbox ---------------
 
 : UNROOTED-PASS? ( outcome -- bool )
@@ -10392,7 +10594,7 @@ TYPED-VARIABLE STAND-IN-UPLOAD str
       ar EDITS-AND-DIRECTORIES-CASES ar CASE-COLLISION-PASS-CASES
       ar DIRECTORY-COLLISION-CASES ar DIRECTORY-DELETION-CASES
       ar BUSY-FILE-CASES ar REFUSED-DOWNLOADS-CASES
-      ar ROOT-AND-EXCLUSIONS-CASES ;]
+      ar MOVED-ASIDE-CASES ar ROOT-AND-EXCLUSIONS-CASES ;]
    [: TEST-CLIENT:MAIN @ DROPBOX:CLOSE ;]
    finally ;
 

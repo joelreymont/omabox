@@ -46,10 +46,11 @@
 \ and the scan lock test's half without the lock: a disposable partial
 \ appended is staged and leaves its staging directory empty; then that
 \ directory effects never overwrite or recurse, that a delete's replay
-\ keeps a raced edit, each delete outcome, a delete of an uppercase hash
-\ failing, each arm of a changed guard's restore, each directory and
-\ conflict outcome, a recovery copy's name the Rust daemon's and each
-\ verification of one; then local.rs's tests that a case-variant rename
+\ keeps a raced edit, each delete outcome, a delete whose guard cannot be
+\ hashed throwing that with the guard back at the target, a delete of an
+\ uppercase hash failing, each arm of a changed guard's restore, each
+\ directory and conflict outcome, a recovery copy's name the Rust daemon's
+\ and each verification of one; then local.rs's tests that a case-variant rename
 \ keeps the tree, retries a race and keeps a swapped source, and that
 \ a parent's name limit is none when it is missing. A case that makes
 \ files works in its own directory under TMPDIR and removes it.
@@ -4055,6 +4056,27 @@ variable REMAINING
    TARGET BYTES s" edited" T$=
    GUARD PRESENT? TFALSE ;
 
+\ A guard that cannot be hashed goes back and its own failure is thrown;
+\ beside an entry at the target it stays, the errno still the failure's
+\ own, 0, and not the EEXIST of its way back.
+: UNHASHED-GUARD ( fd -- )
+   {: root:fd :}
+   LOCAL:ROOT-USER? if exit then
+   s" unreadable guard goes back" T-LABEL
+   GUARD s" denied" PUT-FILE
+   GUARD AT 0 FS:CHMOD-MODE
+   [: root DELETE 2drop ;] LOCAL:E-UNREADABLE TTHROWSQ
+   GUARD PRESENT? TFALSE
+   TARGET AT FS:MODE-PRIVATE-DIR FS:CHMOD-MODE
+   TARGET BYTES s" denied" T$=
+   s" folder guard beside an entry stays" T-LABEL
+   GUARD AT FS:MAKE-DIR
+   TARGET s" old" PUT-FILE
+   [: root DELETE 2drop ;] LOCAL:E-UNSUPPORTED TTHROWSQ
+   FS:ERRNO 0 T=
+   TARGET BYTES s" old" T$=
+   GUARD AT KIND FS:S-IFDIR T= ;
+
 : DELETE-CASES ( fd -- )
    {: root:fd :}
    s" deleted" T-LABEL
@@ -4068,7 +4090,9 @@ variable REMAINING
    root DELETE s" new" IDENTITY T$= s" precondition-changed" T$=
    TARGET BYTES s" new" T$=
    TARGET AT FS:REMOVE-FILE
-   root GUARD-RESTORED ;
+   root GUARD-RESTORED
+   TARGET AT FS:REMOVE-FILE
+   root UNHASHED-GUARD ;
 
 \ precondition-changed with none needs the guard to vanish between its
 \ hash and its restore, a race a scratch tree cannot stage; left out.

@@ -4673,6 +4673,29 @@ private
    then
    ALREADY-PREPARED ;
 
+\ Renames the guard g in dir back to tn, target t's name there, unless an
+\ entry is at tn or no guard is there. o names the change.
+: GUARD-BACK ( fd str str str str -- )
+   {: dir:fd g:str tn:str t:str o:str :}
+   dir g dir tn FS:TRY-RENAME-NEW-AT if dir t o SYNC-DIRECTORY exit then
+   FS:ERRNO {: e:n :}
+   e FS:ENOENT = e FS:EEXIST = or if exit then
+   dir g o t IO-FAILURE-AT ;
+
+\ The content at the guard g, at path gp, of target t, whose name in dir is
+\ tn; none when nothing is there. o names the read. When it throws, as for
+\ a folder or symlink that took the target's place just before the move,
+\ the entry first goes back to tn, unless another is there. One that cannot
+\ go back throws that failure instead: hidden, it would be read as deleted.
+: ASIDE-CONTENT
+   ( fd str str str str str ^ARENA:arena -- option<DROPBOX:hash> )
+   {: dir:fd g:str gp:str tn:str t:str o:str ar:^ARENA:arena :}
+   ABSENT [: drop dir g gp o ar HASH-AT-IF-PRESENT ;] catch {: code:n :}
+   code 0= if exit then
+   drop FS:ERRNO {: e:n :}
+   dir g tn t s" put back entry moved aside" GUARD-BACK
+   e FS:CAUSE! code throw ;
+
 \ The target is at its guard g, at path gp, now: prepared when the guard
 \ holds c, else the guard goes back or is kept as a local conflict.
 : VERIFY-DISPLACED
@@ -4681,8 +4704,8 @@ private
    {: dir:fd g:str gp:str tn:str t:str c:DROPBOX:hash
       ar:^ARENA:arena :}
    dir t s" sync replacement displacement guard" SYNC-DIRECTORY
-   dir g gp s" verify displaced replacement file" ar
-   HASH-AT-IF-PRESENT {: held:option<DROPBOX:hash> :}
+   dir g gp tn t s" verify displaced replacement file" ar
+   ASIDE-CONTENT {: held:option<DROPBOX:hash> :}
    held c HOLDS? if PREPARED exit then
    dir g tn t held ar RESTORE-OR-PRESERVE-CHANGED-GUARD
    held PREPARE-CHANGED ;
@@ -4951,12 +4974,7 @@ create HERE-Z $2E c, 0 c,
 : PUT-BACK ( install DROPBOX:hash -- )
    {: x:install c:DROPBOX:hash :}
    x INSTALL-UNMAKE {: dir dp sn sp tn t src want w ar :}
-   t c ar GUARD-NAME {: g:str :}
-   s" put back half-replaced file" {: o:str :}
-   dir g dir tn FS:TRY-RENAME-NEW-AT if dir t o SYNC-DIRECTORY exit then
-   FS:ERRNO {: e:n :}
-   e FS:ENOENT = e FS:EEXIST = or if exit then
-   dir g o t IO-FAILURE-AT ;
+   dir t c ar GUARD-NAME tn t s" put back half-replaced file" GUARD-BACK ;
 
 \ Replaces x's target, which held c, with the verified stage.
 : INSTALL-REPLACEMENT ( install DROPBOX:hash -- install-outcome )
@@ -5063,12 +5081,12 @@ STRUCTURE deletion
    DELETION-UNMAKE {: d:fd n:str t:str g:str gp:str want:DROPBOX:hash :}
    want ;
 
-\ The content of the guard, none when it is absent; o names the read.
+\ The guard's ASIDE-CONTENT; o names the read.
 : GUARD-CONTENT
    ( deletion str ^ARENA:arena -- option<DROPBOX:hash> )
    {: x:deletion o:str ar:^ARENA:arena :}
    x DELETION-UNMAKE {: dir:fd n:str t:str g:str gp:str want:DROPBOX:hash :}
-   dir g gp o ar HASH-AT-IF-PRESENT ;
+   dir g gp n t o ar ASIDE-CONTENT ;
 
 \ Whether a guard holding the expected content is there; other bytes are
 \ kept and stop the operation oc names. i names the read.
