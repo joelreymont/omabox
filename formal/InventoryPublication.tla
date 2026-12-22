@@ -15,14 +15,21 @@ Phases == {
     "FullFirst", "FullSecond", "Ready",
     "Done", "Failed", "Crashed"
 }
-Paths == {"A", "B"}
+Paths == {"A", "B", "C"}
+\* The path no delta or listing here names.
+Omitted == "C"
 NoCursor == "NoCursor"
 Cursors == {NoCursor, "C0", "C1"}
 
+\* base is the durable inventory the finished operations left, before the
+\* publication.
 VARIABLES
-    scenario, mode, phase, buffered, durable, cursor, validated, committed
+    scenario, mode, phase, buffered, durable, cursor, validated, committed,
+    base
 
-vars == <<scenario, mode, phase, buffered, durable, cursor, validated, committed>>
+vars ==
+    <<scenario, mode, phase, buffered, durable, cursor, validated, committed,
+      base>>
 
 InitialInventory == IF scenario \in FreshScenarios THEN {} ELSE {"A"}
 InitialCursor == IF scenario \in FreshScenarios THEN NoCursor ELSE "C0"
@@ -31,6 +38,12 @@ FinalInventory ==
     CASE scenario = "FreshSuccess" -> {"A", "B"}
       [] scenario \in {"DeltaSuccess", "ResetSuccess"} -> {"B"}
       [] OTHER -> InitialInventory
+
+\* A delta changes only what it names; a full listing replaces every entry.
+Published(inventory, held) ==
+    IF mode = "Delta"
+    THEN inventory \cup (held \cap {Omitted})
+    ELSE inventory
 
 Init ==
     /\ scenario \in Scenarios
@@ -41,6 +54,16 @@ Init ==
     /\ cursor = InitialCursor
     /\ validated = FALSE
     /\ committed = FALSE
+    /\ base = InitialInventory
+
+\* Between listings, a finished operation on Dropbox enters or removes its
+\* path.
+Finish(p) ==
+    /\ phase = "Waiting"
+    /\ durable' \in {durable \cup {p}, durable \ {p}}
+    /\ base' = durable'
+    /\ UNCHANGED
+        <<scenario, mode, phase, buffered, cursor, validated, committed>>
 
 Start ==
     /\ phase = "Waiting"
@@ -52,7 +75,7 @@ Start ==
             /\ phase' = "FullFirst"
        ELSE /\ mode' = "Delta"
             /\ phase' = "DeltaFirst"
-    /\ UNCHANGED <<scenario, durable, cursor, committed>>
+    /\ UNCHANGED <<scenario, durable, cursor, committed, base>>
 
 ReadDeltaFirst ==
     /\ phase = "DeltaFirst"
@@ -60,7 +83,7 @@ ReadDeltaFirst ==
     /\ buffered' = {}
     /\ phase' = "DeltaSecond"
     /\ UNCHANGED
-        <<scenario, mode, durable, cursor, validated, committed>>
+        <<scenario, mode, durable, cursor, validated, committed, base>>
 
 ReadDeltaLast ==
     /\ phase = "DeltaSecond"
@@ -68,14 +91,15 @@ ReadDeltaLast ==
     /\ buffered' = {"B"}
     /\ validated' = TRUE
     /\ phase' = "Ready"
-    /\ UNCHANGED <<scenario, mode, durable, cursor, committed>>
+    /\ UNCHANGED <<scenario, mode, durable, cursor, committed, base>>
 
 FailDelta ==
     /\ phase = "DeltaSecond"
     /\ scenario = "DeltaFailure"
     /\ phase' = "Failed"
     /\ UNCHANGED
-        <<scenario, mode, buffered, durable, cursor, validated, committed>>
+        <<scenario, mode, buffered, durable, cursor, validated, committed,
+          base>>
 
 ObserveReset ==
     /\ phase = "DeltaFirst"
@@ -84,14 +108,14 @@ ObserveReset ==
     /\ phase' = "FullFirst"
     /\ buffered' = {}
     /\ validated' = FALSE
-    /\ UNCHANGED <<scenario, durable, cursor, committed>>
+    /\ UNCHANGED <<scenario, durable, cursor, committed, base>>
 
 ReadFullFirst ==
     /\ phase = "FullFirst"
     /\ buffered' = {"B"}
     /\ phase' = "FullSecond"
     /\ UNCHANGED
-        <<scenario, mode, durable, cursor, validated, committed>>
+        <<scenario, mode, durable, cursor, validated, committed, base>>
 
 ReadFullLast ==
     /\ phase = "FullSecond"
@@ -99,31 +123,33 @@ ReadFullLast ==
     /\ buffered' = FinalInventory
     /\ validated' = TRUE
     /\ phase' = "Ready"
-    /\ UNCHANGED <<scenario, mode, durable, cursor, committed>>
+    /\ UNCHANGED <<scenario, mode, durable, cursor, committed, base>>
 
 FailFull ==
     /\ phase = "FullSecond"
     /\ scenario \in {"ResetFailure", "FreshFailure"}
     /\ phase' = "Failed"
     /\ UNCHANGED
-        <<scenario, mode, buffered, durable, cursor, validated, committed>>
+        <<scenario, mode, buffered, durable, cursor, validated, committed,
+          base>>
 
 RejectFreshReset ==
     /\ phase = "FullSecond"
     /\ scenario = "FreshReset"
     /\ phase' = "Failed"
     /\ UNCHANGED
-        <<scenario, mode, buffered, durable, cursor, validated, committed>>
+        <<scenario, mode, buffered, durable, cursor, validated, committed,
+          base>>
 
 Publish ==
     /\ phase = "Ready"
     /\ scenario \in SuccessScenarios
     /\ validated
-    /\ durable' = buffered
+    /\ durable' = Published(buffered, durable)
     /\ cursor' = "C1"
     /\ committed' = TRUE
     /\ phase' = "Done"
-    /\ UNCHANGED <<scenario, mode, buffered, validated>>
+    /\ UNCHANGED <<scenario, mode, buffered, validated, base>>
 
 Crash ==
     /\ phase \in {
@@ -131,7 +157,8 @@ Crash ==
        }
     /\ phase' = "Crashed"
     /\ UNCHANGED
-        <<scenario, mode, buffered, durable, cursor, validated, committed>>
+        <<scenario, mode, buffered, durable, cursor, validated, committed,
+          base>>
 
 Retry ==
     /\ phase \in {"Failed", "Crashed"}
@@ -139,14 +166,15 @@ Retry ==
     /\ phase' = "Waiting"
     /\ buffered' = {}
     /\ validated' = FALSE
-    /\ UNCHANGED <<scenario, durable, cursor, committed>>
+    /\ UNCHANGED <<scenario, durable, cursor, committed, base>>
 
 \* The steps INVENTORY-PUBLICATION's lines take. The listing's reads and
-\* failures, a crash and a retry happen outside them.
+\* failures, a crash, a retry and a finished operation happen outside them.
 Run == Start \/ ObserveReset \/ Publish
 
 Next ==
     \/ Run
+    \/ \E p \in Paths : Finish(p)
     \/ ReadDeltaFirst
     \/ ReadDeltaLast
     \/ FailDelta
@@ -168,18 +196,19 @@ TypeOK ==
     /\ cursor \in Cursors
     /\ validated \in BOOLEAN
     /\ committed \in BOOLEAN
+    /\ base \in SUBSET Paths
 
 DurablePairIsAtomic ==
-    \/ /\ durable = InitialInventory
+    \/ /\ durable = base
        /\ cursor = InitialCursor
     \/ /\ scenario \in SuccessScenarios
        /\ committed
-       /\ durable = FinalInventory
+       /\ durable = Published(FinalInventory, base)
        /\ cursor = "C1"
 
 IncompleteAttemptIsInvisible ==
     ~ committed =>
-        /\ durable = InitialInventory
+        /\ durable = base
         /\ cursor = InitialCursor
 
 PublicationRequiresValidation ==
@@ -190,10 +219,13 @@ PublicationRequiresValidation ==
 
 FailureAndCrashPreserveSnapshot ==
     phase \in {"Failed", "Crashed"} =>
-        /\ durable = InitialInventory
+        /\ durable = base
         /\ cursor = InitialCursor
 
 DeletionRequiresCompletePublication ==
-    ("A" \in InitialInventory /\ "A" \notin durable) => committed
+    base \ durable # {} => committed
+
+DeltaKeepsWhatItOmits ==
+    committed /\ mode = "Delta" => (Omitted \in base <=> Omitted \in durable)
 
 =============================================================================

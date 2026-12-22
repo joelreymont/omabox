@@ -101,9 +101,12 @@ bytes or an entry Omabox cannot replace are never replaced, and that nothing is
 downloaded while a verified stage holds the bytes.
 
 `InventoryPublication` checks fresh listings, cursor deltas, reset-triggered
-rebuilds, multi-page failures, crashes, retries, and atomic publication. Partial
-pages and failed attempts must leave the prior durable inventory and cursor
-unchanged; deleting durable entries requires a complete validated publication.
+rebuilds, multi-page failures, crashes, retries, and atomic publication. Between
+listings, a finished operation on Dropbox enters its path in the durable
+inventory or removes it, and the cursor stays. Partial pages and failed attempts
+must leave the inventory and cursor from before them unchanged; any other
+deletion of durable entries requires a complete validated publication. A delta
+keeps an entry it does not name; a full listing replaces every entry.
 
 `ConflictPlacement` checks one new conflict's step, `CONFLICT-PLACEMENT`, and
 the sweep after it: copies are prepared only for an unrecorded conflict whose

@@ -30,7 +30,8 @@
 \ tables only what differs: the rows that changed and the paths and
 \ hashes gone. Its publish applies them in SQL, so an unchanged row keeps
 \ its rowid and an unchanged scan writes nothing. Between scans, completing
-\ an operation that made a file or folder here adds its missing local row.
+\ an operation that made a file or folder here adds its missing local row,
+\ and completing one made on Dropbox writes the remote row it left there.
 \ A full listing stages its changes in temporary tables too, a batch per
 \ transaction, as the rows they leave; its publish streams those rows
 \ into the remote inventory, each path spelled at every part by the
@@ -4777,8 +4778,66 @@ STRUCTURE operation-state
          SELECT 1 FROM local_observations WHERE canonical_path = ?3)"
    [: r ar LOCAL-INSERTED ;] SQLITE:WITH-STATEMENT ;
 
+\ Whether the operation is made on Dropbox.
+: ON-DROPBOX? ( MODEL:operation -- bool )
+   MATCH MODEL:operation
+      create-remote-directory OF true ENDOF
+      create-local-directory OF false ENDOF
+      delete-local-directory OF false ENDOF
+      delete-remote-directory OF true ENDOF
+      create-remote OF drop true ENDOF
+      install-local OF drop false ENDOF
+      preserve-local OF drop false ENDOF
+      replace-local OF drop drop false ENDOF
+      delete-local OF drop false ENDOF
+      preserve-remote OF drop false ENDOF
+      replace-remote OF drop drop true ENDOF
+      delete-remote OF drop true ENDOF
+   ;MATCH ;
+
+\ The record written unless its key's row is unknown; a row there keeps its
+\ spelling.
+: REMOTE-ENSURED
+   ( SQLITE:connection MODEL:path MODEL:observation<MODEL:remote>
+     ^ARENA:arena -- )
+   {: c path o ar :}
+   c path ar MODEL:FOLD path o MODEL-REMOTE--RECORD:MAKE
+   ENSURE-REMOTE RECORD-WRITTEN ;
+
+\ Each folder above the path, outermost first: Dropbox holds each of them
+\ once it holds the path.
+: PARENTS-ENSURED ( SQLITE:connection MODEL:path ^ARENA:arena -- )
+   {: c path ar :}
+   path MODEL:PATH>STR str> {: p:^ u:n :}
+   u 0 ?do
+      p i + c@ SLASH = if
+         c p i >str MODEL:>PATH REMOTE-DIRECTORY ar REMOTE-ENSURED
+      then
+   loop ;
+
+\ The remote row of what Dropbox answered it now holds at the path, beneath
+\ any hold: until a listing shows that, the row before it reads as Dropbox
+\ having deleted, kept or restored the path.
+: WRITE-REMOTE
+   ( SQLITE:connection MODEL:path MODEL:baseline ^ARENA:arena -- )
+   {: c path b ar :}
+   c UNSETTLE
+   b MATCH MODEL:baseline
+      absent OF c path ar MODEL:FOLD ar SUBTREE-DELETED ENDOF
+      present OF
+         {: r :} c path ar PARENTS-ENSURED
+         c path r MODEL-OBSERVATION:PRESENT ar REMOTE-ENSURED
+      ENDOF
+      directory OF
+         c path ar PARENTS-ENSURED
+         c path REMOTE-DIRECTORY ar REMOTE-ENSURED
+      ENDOF
+   ;MATCH
+   c SETTLE ;
+
 \ The final operation, its plan and the actual baseline completed, with
-\ the local row of what it made here; the path's conflicts are resolved.
+\ the local row of what it made here or the remote row of what it left on
+\ Dropbox; the path's conflicts are resolved.
 : COMPLETE-FINAL
    ( SQLITE:connection operation-id operation-state MODEL:operation
      MODEL:baseline ^ARENA:arena -- operation-completion )
@@ -4793,6 +4852,7 @@ STRUCTURE operation-state
       none OF ENDOF
       some OF {: r :} c r ar ADD-LOCAL ENDOF
    ;MATCH
+   o ON-DROPBOX? if c path b ar WRITE-REMOTE then
    c path ar MODEL:FOLD RETIRE-CONFLICTS
    c plan FINISH-PLAN
    c plan START-RECOVERY-RETENTION
@@ -4901,7 +4961,8 @@ public
 
 \ Completes one operation in its plan's order; the final one completes
 \ its plan and writes its resulting baseline, and the local row of a file
-\ or folder it made here, in the same transaction.
+\ or folder it made here or the remote row of what it left on Dropbox, in
+\ the same transaction.
 : COMPLETE-OPERATION
    ( journal operation-id option<MODEL:baseline> ^ARENA:arena
      -- operation-completion )

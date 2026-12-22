@@ -405,6 +405,22 @@
 \ - A-REPLACED-FILE-GETS-ITS-MISSING-LOCAL-ROW: a file is away for one pass,
 \   whose scan drops its local row and whose listing is answered 500; back
 \   again, its replacement records its row.
+\ What a delta omits, against the fake Dropbox: each pass that lists nothing
+\ new after a finished operation on Dropbox rests:
+\ - A-CREATE-A-DELTA-OMITS-STAYS-HERE: a new file and folder stay, the delta
+\   that lists them changes nothing, and a later revision arrives.
+\ - AN-EDIT-A-DELTA-OMITS-STAYS-HERE: Dropbox still serves the previous
+\   revision, and nothing installs it; nor does a delta whose first page
+\   lists that revision and whose second the edit's.
+\ - AN-UPLOAD-RECOVERY-SENT-STAYS-HERE: the pass that sends an upload left
+\   pending, then lists nothing, keeps the file.
+\ - A-PARENT-A-DELTA-OMITS-STAYS-HERE: a folder deleted on Dropbox while a
+\   new file is in it here is kept, its removal blocked, and is made again
+\   there by that file's upload; the next pass deletes neither and retires
+\   the blocked removal.
+\ - A-DELETE-A-DELTA-OMITS-STAYS-DELETED: a file and a folder deleted here,
+\   then on Dropbox, do not come back, and the delta that lists their
+\   deletion changes nothing.
 \ The root and exclusions against the fake Dropbox, Rust's tests of the
 \ same names:
 \ - replaced_local_root_never_replays_pending_deletion
@@ -8596,6 +8612,126 @@ TYPED-VARIABLE AWAY-AT str
    x REMOTE$ ar IDENTITY MODEL-LOCAL:MAKE LOCAL-PRESENT FILE-SEEN
    d x STEP-GONE ;
 
+\ A pass whose delta, cursor k, lists nothing rests.
+: OMITTED ( ^run str str -- )
+   {: x rec:str k:str :}
+   k x RUN-ARENA @ EMPTY-PAGE
+   x rec PASSED COMPLETE RESTED-IN TTRUE ;
+
+: A-CREATE-A-DELTA-OMITS-STAYS-HERE ( ^ARENA:arena -- )
+   {: ar :}
+   s" a_create_a_delta_omits_stays_here" T-LABEL
+   TEST-DROPBOX:RESET
+   s" cursor-none" ar EMPTY-PAGE
+   s" /made" FOLDER-MADE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" made" MKDIR-IN
+   x s" note.txt" NOTE$ WRITE-IN
+   x rec PASSED COMPLETE 2 2 0 COUNTED
+   x rec s" cursor-omits" OMITTED
+   x s" made" SYNCED-DIRECTORY
+   x s" note.txt" IN-ROOT NOTE$ HOLDS-BYTES
+   NOTE$ ar IDENTITY {: h:DROPBOX:hash :}
+   [: s" /made" dup FOLDER-JSON+ COMMA+
+      s" /note.txt" dup s" 01701" h FILE-JSON+ ;]
+   ar ENTRIES s" cursor-lists" false PAGE
+   x rec PASSED COMPLETE RESTED-IN TTRUE
+   s" note.txt" s" rev-later" REMOTE-EDIT$ ar SERVES
+   s" note.txt" s" rev-later" REMOTE-EDIT$ s" cursor-later" ar LISTED-ALONE
+   x rec PASSED COMPLETE 1 1 0 COUNTED
+   x s" note.txt" IN-ROOT REMOTE-EDIT$ HOLDS-BYTES
+   d x STEP-GONE ;
+
+\ file.txt at rev-old on the first of two pages, at the edit's on the last.
+: EARLIER-THEN-EDIT ( ^ARENA:arena -- )
+   {: ar :}
+   SHARED$ ar IDENTITY {: old:DROPBOX:hash :}
+   [: s" /file.txt" dup s" rev-old" old FILE-JSON+ ;]
+   ar ENTRIES s" cursor-page" true PAGE
+   s" file.txt" s" 01701" LOCAL-EDIT$ s" cursor-both" ar LISTED-ALONE ;
+
+: AN-EDIT-A-DELTA-OMITS-STAYS-HERE ( ^ARENA:arena -- )
+   {: ar :}
+   s" an_edit_a_delta_omits_stays_here" T-LABEL
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   s" file.txt" s" rev-old" SHARED$ ar SERVES
+   s" file.txt" s" rev-old" SHARED$ s" cursor-old" ar LISTED-ALONE
+   x rec PASSED COMPLETE 1 1 0 COUNTED
+   x s" file.txt" LOCAL-EDIT$ WRITE-IN
+   s" cursor-edit" ar EMPTY-PAGE
+   x rec PASSED COMPLETE 1 1 0 COUNTED
+   s" kept-revision.txt" s" rev-old" SHARED$ ar FILE-AT
+   x rec s" cursor-omits" OMITTED
+   x s" file.txt" IN-ROOT LOCAL-EDIT$ HOLDS-BYTES
+   ar EARLIER-THEN-EDIT
+   x rec PASSED COMPLETE RESTED-IN TTRUE
+   x s" file.txt" IN-ROOT LOCAL-EDIT$ HOLDS-BYTES
+   x s" file.txt" LOCAL-EDIT$ s" 01701" ar REMOTE-FILE BASELINE-AT
+   d x STEP-GONE ;
+
+: AN-UPLOAD-RECOVERY-SENT-STAYS-HERE ( ^ARENA:arena -- )
+   {: ar :}
+   s" an_upload_recovery_sent_stays_here" T-LABEL
+   TEST-DROPBOX:RESET
+   s" cursor-none" ar EMPTY-PAGE
+   UPLOAD-ROUTE$ 500 s" " s" " s" {}" TEST-DROPBOX:ROUTE-SCRIPT!
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" note.txt" NOTE$ WRITE-IN
+   x rec PASSED COMPLETE drop
+   x PENDING-OF VEC:COUNT 1 T=
+   s" cursor-omits" ar EMPTY-PAGE
+   x rec PASSED COMPLETE 0 1 0 COUNTED
+   x s" note.txt" IN-ROOT NOTE$ HOLDS-BYTES
+   x s" note.txt" NOTE$ s" 01701" ar REMOTE-FILE BASELINE-AT
+   d x STEP-GONE ;
+
+: A-PARENT-A-DELTA-OMITS-STAYS-HERE ( ^ARENA:arena -- )
+   {: ar :}
+   s" a_parent_a_delta_omits_stays_here" T-LABEL
+   TEST-DROPBOX:RESET
+   [: s" /made" dup FOLDER-JSON+ ;] ar ENTRIES s" cursor-made" false PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x rec PASSED COMPLETE 1 1 0 COUNTED
+   x s" made/note.txt" NOTE$ WRITE-IN
+   [: s" /made" dup DELETED-JSON+ ;] ar ENTRIES s" cursor-gone" false PAGE
+   s" /made" FOLDER-MADE
+   x rec PASSED COMPLETE 1 2 false KEPT-PASS
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 1 T=
+   x BLOCKED-OF VEC:COUNT 1 T=
+   x rec s" cursor-omits" OMITTED
+   x BLOCKED-OF VEC:COUNT 0 T=
+   x s" made" SYNCED-DIRECTORY
+   x s" made/note.txt" IN-ROOT NOTE$ HOLDS-BYTES
+   d x STEP-GONE ;
+
+: A-DELETE-A-DELTA-OMITS-STAYS-DELETED ( ^ARENA:arena -- )
+   {: ar :}
+   s" a_delete_a_delta_omits_stays_deleted" T-LABEL
+   TEST-DROPBOX:RESET
+   s" note.txt" s" rev-note" NOTE$ ar SERVES
+   ar MADE-LISTED
+   s" cursor-probe" ar EMPTY-PAGE
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x rec PASSED COMPLETE 2 2 0 COUNTED
+   x s" made" IN-ROOT FS:REMOVE-DIR
+   x s" note.txt" IN-ROOT FS:REMOVE-FILE
+   x rec PASSED COMPLETE 2 2 0 COUNTED
+   DELETE$ TEST-DROPBOX:CALLS 2 T=
+   x rec s" cursor-omits" OMITTED
+   x s" made" EXISTS-IN? TFALSE
+   x s" note.txt" EXISTS-IN? TFALSE
+   [: s" /made" dup DELETED-JSON+ COMMA+
+      s" /note.txt" dup DELETED-JSON+ ;]
+   ar ENTRIES s" cursor-lists" false PAGE
+   x rec PASSED COMPLETE RESTED-IN TTRUE
+   d x STEP-GONE ;
+
 \ The listing, then the probe, with no delete between or after.
 : TWO-LISTS$ ( -- str ) s" /2/files/list_folder /2/files/list_folder" ;
 
@@ -8724,6 +8860,11 @@ TYPED-VARIABLE RACED str
    ar LOST-LOCAL-ROWS-COME-BACK-BEFORE-PLANNING
    ar A-DELETION-SCANNED-BEFORE-ITS-REMOTE-CREATE-REACHES-DROPBOX
    ar A-REPLACED-FILE-GETS-ITS-MISSING-LOCAL-ROW
+   ar A-CREATE-A-DELTA-OMITS-STAYS-HERE
+   ar AN-EDIT-A-DELTA-OMITS-STAYS-HERE
+   ar AN-UPLOAD-RECOVERY-SENT-STAYS-HERE
+   ar A-PARENT-A-DELTA-OMITS-STAYS-HERE
+   ar A-DELETE-A-DELTA-OMITS-STAYS-DELETED
    ar DROPBOX-DIRECTORY-THAT-GAINED-AN-ENTRY-IS-NOT-DELETED-FROM-A-STALE-INVENTORY
    ar A-CHILD-CREATED-AFTER-THE-SCAN-IS-KEPT-AND-THE-NEXT-PASS-UPLOADS-IT
    ar NONEMPTY-DIRECTORY-DELETE-REOBSERVES-AND-SYNCS-THE-NEW-CHILD ;

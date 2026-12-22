@@ -81,6 +81,9 @@
 \ rows that do not convert gone; the migration
 \ converts each of a list of texts exactly when MODEL's JSON reader
 \ reads it, to the value it reads, a local text it refuses to unknown.
+\ A finished operation on Dropbox entered beneath a hold on its key and
+\ shown once the hold goes, and an inaccessible folder kept unknown when
+\ the folder is made again.
 \ An upload session checkpointed, replaced, read across a reopen and
 \ retired; a checkpoint of content that is not a Dropbox hash refused;
 \ the session forgotten by its operation's completion, its plan's
@@ -4813,6 +4816,50 @@ variable CRAFT
    j CLOSE
    d GONE ;
 
+\ The path's plan of the one operation recorded, then completed with the
+\ baseline.
+: ENDED ( journal str MODEL:operation MODEL:baseline ^ARENA:arena -- )
+   {: j p:str o b ar :}
+   j p DISPLAY o ar ONE-PLAN ar RECORD-PLAN RECORDED-PLAN FIRST-ID
+   {: id :}
+   j id b OPTION:SOME ar COMPLETE-OPERATION COMPLETION-N 7 T= ;
+
+: A-FINISHED-OPERATION-ENTERS-DROPBOX-S-SIDE-BENEATH-A-HOLD
+   ( ^ARENA:arena -- )
+   {: ar :}
+   s" a finished operation enters Dropbox's side beneath a hold" T-LABEL
+   ar JOURNAL-AT {: d:str p:str :}
+   p OPEN {: j :}
+   SHARED-OWN ar HELD-RECORD {: held :}
+   s" old" s" rev-old" REMOTE-FILE {: file :}
+   j s" cursor-hold" SHARED-LOWER ar HOLD-AT ar CHANGED
+   j SHARED-OWN s" old" CONTENT MODEL-OPERATION:CREATE-REMOTE
+   file MODEL-BASELINE:PRESENT ar ENDED
+   j SHARED-OWN ar REMOTE-AT-KEY held REMOTE-IS? TTRUE
+   j s" cursor-unhold" SHARED-LOWER ar UNHOLD-AT ar CHANGED
+   j SHARED-OWN ar REMOTE-AT-KEY ar OWN-FILE REMOTE-IS? TTRUE
+   j s" cursor-again" SHARED-LOWER ar HOLD-AT ar CHANGED
+   j SHARED-OWN s" rev-old" DROPBOX:>REV MODEL-OPERATION:DELETE-REMOTE
+   MODEL-BASELINE:ABSENT ar ENDED
+   j SHARED-OWN ar REMOTE-AT-KEY held REMOTE-IS? TTRUE
+   j s" cursor-released" SHARED-LOWER ar UNHOLD-AT ar CHANGED
+   j SHARED-OWN ar REMOTE-AT-KEY NO-REMOTE? TTRUE
+   j CLOSE
+   d GONE ;
+
+: A-FOLDER-MADE-ON-DROPBOX-STAYS-UNKNOWN-WHERE-IT-WAS ( ^ARENA:arena -- )
+   {: ar :}
+   s" a folder made on Dropbox leaves an inaccessible one unknown" T-LABEL
+   ar JOURNAL-AT {: d:str p:str :}
+   p OPEN {: j :}
+   s" shared" s" Shared" INACCESSIBLE ar REMOTE-RECORD {: r :}
+   j r ar PUBLISHED-ALONE
+   j s" shared" MODEL-OPERATION:CREATE-REMOTE-DIRECTORY
+   MODEL-BASELINE:DIRECTORY ar ENDED
+   j s" shared" ar REMOTE-AT-KEY r REMOTE-IS? TTRUE
+   j CLOSE
+   d GONE ;
+
 \ The planner replaces the remote file with an edit made where the
 \ baseline and the remote file agree, as src/oracle/plan.tsv holds.
 : PENDING-UPLOAD-CONTENT-LISTS-ONLY-UNFINISHED-REMOTE-PAYLOADS
@@ -6536,6 +6583,8 @@ TYPED-VARIABLE HELD-OPERATION operation-id
    ar JOURNAL-RETIRES-CONFLICT-DESCRIPTION-WHEN-THE-PATH-CONVERGES
    ar ORACLE-JOURNAL-HOLDS-ITS-RECOVERIES
    ar JOURNAL-FINAL-OPERATION-RECORDS-ONLY-ITS-ACTUAL-RESULT
+   ar A-FINISHED-OPERATION-ENTERS-DROPBOX-S-SIDE-BENEATH-A-HOLD
+   ar A-FOLDER-MADE-ON-DROPBOX-STAYS-UNKNOWN-WHERE-IT-WAS
    ar PENDING-UPLOAD-CONTENT-LISTS-ONLY-UNFINISHED-REMOTE-PAYLOADS
    ar JOURNAL-DESTRUCTIVE-COMPLETION-RETIRES-LEGACY-RECOVERY-ACROSS-REOPEN
    ar BLOCKING-REPORTS-MISSING-AND-FINISHED-PLANS-WITHOUT-CHANGING-THEM
