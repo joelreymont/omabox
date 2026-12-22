@@ -59,8 +59,8 @@ TypeOK ==
 \* after the pass last changed the root or Dropbox.
 PlanOnCurrentViews == at = "deciding" => Views \subseteq made
 
-\* FINISH reports the pass's replays and planning and removes the upload
-\* stages no recorded plan holds.
+\* FINISH reports the pass's replays and planning. APPLY, once its replay
+\* has ended, removes the copies no live plan holds, whatever it answers.
 FinishAfterFullPass ==
     at = "complete" => {"recovering", "deciding", "applying"} \subseteq made
 

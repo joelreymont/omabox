@@ -156,8 +156,8 @@ AbandonPlan(path) ==
           stage, stageRoot, stageOp, stageFromFullVerification,
           installed, installedFromFullVerification, baseline, runner>>
 
-\* FINISH removes the ended plan's verified stage in the current root and
-\* syncs its directory; the journal still keeps the ended plan's record.
+\* REMOVE-COPIES removes the ended plan's verified stage in the current root
+\* and syncs its directory; the journal still keeps the ended plan's record.
 RemoveEndedStage(path) ==
     /\ runner = "Running"
     /\ endedOp[path] # 0
@@ -176,7 +176,7 @@ RemoveEndedStage(path) ==
           userOwned, response, responseStart, fullyVerified,
           installed, installedFromFullVerification, baseline, runner, endedOp>>
 
-\* FINISH then forgets the ended plan's record once no verified stage of
+\* REMOVE-COPIES then forgets the ended plan's record once no verified stage of
 \* that plan remains.
 ForgetEnded(path) ==
     /\ runner = "Running"

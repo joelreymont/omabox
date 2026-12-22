@@ -441,6 +441,17 @@
 \ - A-PLAN-AT-A-NEW-COLLISION-GOES-AND-HOLDS-THE-PATHS-BENEATH-IT: so does
 \   a pending download over a local file where Dropbox now has a folder;
 \   the next pass renames the file aside.
+\ - BUSY-PASSES-KEEP-NO-FINISHED-COPY: the first such pass removes the copies
+\   of the two uploads it ends and of a download that ended before it,
+\   forgets their plans, and keeps the copy a blocked upload still needs.
+\ - A-BUSY-PASS-REMOVES-A-DROPPED-PLANS-COPY: such a pass that replays and
+\   records nothing removes the copy of a deleted file's blocked upload.
+\ - A-FILE-WRITTEN-AS-IT-IS-STAGED-LEAVES-NO-COPY: a file written, in each
+\   of three passes, after its copy is named and before it is looked at
+\   again leaves no copy when the pass ends.
+\ - A-KILL-BEFORE-A-FINISHED-COPY-GOES-LOSES-NOTHING: over the journal a
+\   kill leaves between two uploads, such a pass sends only the second,
+\   from its copy, and leaves neither copy.
 \ The root and exclusions against the fake Dropbox, Rust's tests of the
 \ same names:
 \ - replaced_local_root_never_replays_pending_deletion
@@ -503,6 +514,13 @@ require src/replay.f
 require src/reconcile.f
 require src/attention.f
 require src/test-client.f
+
+\ LOCAL reopened: the word given makes each sync until SYNC-INSTALL.
+package LOCAL
+public
+: SYNC-WITH ( [ fd -- ] -- ) is SYNC-FD ;
+EXPORT SYNC-INSTALL
+;package
 
 \ RECONCILE reopened for the private words the tests call.
 package RECONCILE
@@ -9104,8 +9122,161 @@ variable BUSY-WRITES
    x v IN-ROOT LOCAL-FILE$ HOLDS-BYTES
    d x STEP-GONE ;
 
+\ The names in the staging directory, each on its line.
+: STAGED-COPIES ( ^run -- str )
+   {: x :}
+   x STAGING$ READ-BUF READ-CAP FS-LIST:NAMES {: u:n :}
+   READ-BUF u >str ;
+
+\ held.txt's upload blocked until an hour from now, its copy staged;
+\ answers the copy's name.
+: UPLOAD-HELD ( ^run -- str )
+   {: x :}
+   x s" held.txt" SIBLING$ WRITE-IN
+   SIBLING$ x RUN-ARENA @ IDENTITY {: h:DROPBOX:hash :}
+   x s" held.txt" h UPLOAD-STAGE drop
+   x x s" held.txt" h UPLOAD-PLANNED BLOCKED-AHEAD
+   h DROPBOX:HASH>STR ;
+
+: BUSY-PASSES-KEEP-NO-FINISHED-COPY ( ^ARENA:arena -- )
+   {: ar :}
+   s" busy passes keep no finished copy" T-LABEL
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" ended.txt" OBSOLETE$ VERIFIED-STAGE {: sp:str :}
+   ar STALE-REMOTE {: rem :}
+   x x s" ended.txt" rem INSTALLING rem ENDED
+   x UPLOAD-HELD {: held:str :}
+   x s" a-new.txt" QUIET$ WRITE-IN
+   x s" m-busy.log" BUSY-AT
+   x s" z-new.txt" BEFORE$ WRITE-IN
+   s" cursor-busy" ar EMPTY-PAGE
+   x rec BUSY-PASSED OUTCOME-KIND$ s" fresh" T$=
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 2 T=
+   x s" a-new.txt" BASELINE-KIND$ s" present" T$=
+   x s" z-new.txt" BASELINE-KIND$ s" present" T$=
+   x STAGED-COPIES held T$=
+   x BLOCKED-OF VEC:COUNT 1 T=
+   sp FS:EXISTS? TFALSE
+   x DOWNLOADS-ENDED 0 T=
+   x RUN-JOURNAL @ JOURNAL:PRUNE-COMPLETED-WORK 0 T=
+   d x STEP-GONE ;
+
+: A-BUSY-PASS-REMOVES-A-DROPPED-PLANS-COPY ( ^ARENA:arena -- )
+   {: ar :}
+   s" a busy pass removes a dropped plan's copy" T-LABEL
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x UPLOAD-HELD drop
+   x s" held.txt" IN-ROOT FS:REMOVE-FILE
+   x s" m-busy.log" BUSY-AT
+   s" cursor-busy" ar EMPTY-PAGE
+   x rec BUSY-PASSED OUTCOME-KIND$ s" fresh" T$=
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 0 T=
+   x BLOCKED-OF VEC:COUNT 0 T=
+   x STAGED-COPIES s" " T$=
+   d x STEP-GONE ;
+
+TYPED-VARIABLE RACED-RUN ^run
+
+\ How many syncs found a copy named in the staging directory.
+variable COPIES-NAMED
+
+\ The file's sync, before which the busy file is written if its copy is
+\ named by now: the copy's directory syncs after the copy's bytes do.
+: SYNC-AS-WRITTEN ( ^run fd -- )
+   {: x f:fd :}
+   x STAGED-COPIES STR:LEN 0<> if
+      1 COPIES-NAMED +! BUSY-WRITE
+   then
+   f FD:SYNC ;
+
+\ A pass during which the busy file is written once its copy is named.
+: PASSED-AS-WRITTEN ( ^run str -- outcome )
+   {: x rec:str :}
+   x RACED-RUN !
+   [: RACED-RUN @ swap SYNC-AS-WRITTEN ;] LOCAL:SYNC-WITH
+   [: x rec PASSED ;] [: LOCAL:SYNC-INSTALL ;] finally ;
+
+: A-FILE-WRITTEN-AS-IT-IS-STAGED-LEAVES-NO-COPY ( ^ARENA:arena -- )
+   {: ar :}
+   s" a file written as it is staged leaves no copy" T-LABEL
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" m-busy.log" BUSY-AT
+   0 COPIES-NAMED !
+   4 1 ?do
+      s" cursor-staged" ar EMPTY-PAGE
+      x rec PASSED-AS-WRITTEN OUTCOME-KIND$ s" fresh" T$=
+      COPIES-NAMED @ i T=
+      x STAGED-COPIES s" " T$=
+   loop
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 0 T=
+   x s" m-busy.log" NO-BASELINE? TTRUE
+   d x STEP-GONE ;
+
+\ The plan's one operation completed with rem as baseline.
+: UPLOAD-ENDED ( ^run JOURNAL:plan-record MODEL:remote -- )
+   {: x p rem :}
+   x RUN-JOURNAL @ p FIRST-OPERATION-ID
+   rem MODEL-BASELINE:PRESENT OPTION:SOME
+   x RUN-ARENA @ JOURNAL:COMPLETE-OPERATION drop ;
+
+\ The journal as a kill leaves it once done.txt's upload is committed,
+\ its copy not yet removed, and cut.txt's is not yet sent.
+: KILLED-BETWEEN-UPLOADS ( str ^run -- )
+   {: d:str x :}
+   x RUN-ARENA @ {: ar :}
+   x s" done.txt" QUIET$ WRITE-IN
+   QUIET$ s" rev-done" ar REMOTE-FILE {: rem :}
+   QUIET$ ar IDENTITY {: h:DROPBOX:hash :}
+   x s" done.txt" h UPLOAD-STAGE drop
+   x x s" done.txt" h UPLOAD-PLANNED rem UPLOAD-ENDED
+   x s" cut.txt" BEFORE$ WRITE-IN
+   BEFORE$ ar IDENTITY {: c:DROPBOX:hash :}
+   x s" cut.txt" c UPLOAD-STAGE drop
+   x s" cut.txt" c UPLOAD-PLANNED drop
+   d x REOPENED ;
+
+\ The first listing: done.txt as uploaded, and cut.txt as the fake's
+\ first upload commits it.
+: KILLED-LISTED ( ^ARENA:arena -- )
+   {: ar :}
+   QUIET$ ar IDENTITY {: h:DROPBOX:hash :}
+   BEFORE$ ar IDENTITY {: c:DROPBOX:hash :}
+   [: s" /cut.txt" dup s" 01701" c FILE-JSON+ COMMA+
+      s" /done.txt" dup s" rev-done" h FILE-JSON+ ;]
+   ar ENTRIES s" cursor-killed" false PAGE ;
+
+: A-KILL-BEFORE-A-FINISHED-COPY-GOES-LOSES-NOTHING ( ^ARENA:arena -- )
+   {: ar :}
+   s" a kill before a finished copy goes loses nothing" T-LABEL
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   d x KILLED-BETWEEN-UPLOADS
+   x s" m-busy.log" BUSY-AT
+   ar KILLED-LISTED
+   x rec BUSY-PASSED OUTCOME-KIND$ s" fresh" T$=
+   UPLOAD-ROUTE$ TEST-DROPBOX:CALLS 1 T=
+   s" /cut.txt" BEFORE$ ar UPLOAD-SENT
+   x s" cut.txt" BASELINE-KIND$ s" present" T$=
+   x s" done.txt" QUIET$ s" rev-done" ar REMOTE-FILE BASELINE-AT
+   x s" done.txt" IN-ROOT QUIET$ HOLDS-BYTES
+   x s" cut.txt" IN-ROOT BEFORE$ HOLDS-BYTES
+   x PENDING-OF VEC:COUNT 0 T=
+   x STAGED-COPIES s" " T$=
+   d x STEP-GONE ;
+
 : BUSY-FILE-CASES ( ^ARENA:arena -- )
    {: ar :}
+   ar BUSY-PASSES-KEEP-NO-FINISHED-COPY
+   ar A-BUSY-PASS-REMOVES-A-DROPPED-PLANS-COPY
+   ar A-FILE-WRITTEN-AS-IT-IS-STAGED-LEAVES-NO-COPY
+   ar A-KILL-BEFORE-A-FINISHED-COPY-GOES-LOSES-NOTHING
    ar A-FILE-WRITTEN-IN-EVERY-PASS-HOLDS-UP-NO-OTHER
    ar A-DELETED-FOLDER-KEEPS-THE-FILE-BEING-WRITTEN-IN-IT
    ar A-LIVE-DOWNLOAD-SPARES-THE-FILE-BEING-WRITTEN

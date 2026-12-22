@@ -4244,21 +4244,6 @@ ENUM pass-state DERIVE eq
    x PASS-RUN @ PLAN-PATHS {: pl ev :}
    pl x PASS-PLANNING ! ev ;
 
-\ fresh when a replayed plan went stale or planning left a path out.
-: APPLY ( ^pass -- pass-event )
-   {: x :}
-   x PASS-RUN @ REPLAY-STEP MATCH replay-step
-      root-changed OF construct pass-event root-changed ENDOF
-      report OF {: n fresh:bool :}
-         n x PASS-APPLIED !
-         fresh x PASS-PLANNING @ LEFT? or if
-            construct pass-event fresh
-         else
-            construct pass-event ok
-         then
-      ENDOF
-   ;MATCH ;
-
 \ The keys held, LOCAL's own files not counted.
 : HELD-COUNT ( ^pass -- n ) PASS-PLANNING @ PLANNING-HELD @ ;
 
@@ -4442,21 +4427,46 @@ ENUM pass-state DERIVE eq
       ENDOF
    ;MATCH ;
 
-\ Rust's reconcile_published after its last replay, the stages retired
-\ first: the journal pruned, the report filled, the upload stages swept.
+\ The ended downloads' stages and the uploads' copies that no live plan
+\ needs. It runs only once planning has recorded its plans and every
+\ transfer of the pass has ended: RECOVER and APPLY run each to its end,
+\ one at a time, so no download holds a stage now. An upload's end is
+\ committed before its copy goes, so a stop between the two leaves only a
+\ copy for a later pass to remove. The journal is pruned of ended plans last.
+: REMOVE-COPIES ( ^pass -- )
+   {: x :}
+   x PASS-RUN @ RETIRE-STAGES
+   x JOURNAL@ x ARENA@ JOURNAL:PENDING-UPLOAD-CONTENT {: kept :}
+   x PASS-RUN @ STAGING$ [: kept RETAINED? ;] x ARENA@
+   LOCAL:REMOVE-UNREFERENCED-UPLOAD-STAGES drop
+   x JOURNAL@ JOURNAL:PRUNE-COMPLETED-WORK drop ;
+
+\ fresh when a replayed plan went stale or planning left a path out. The
+\ copies go either way: while a file is written during every pass none
+\ completes, and even a pass that replays and records nothing may leave
+\ one, of a file that changed as it was staged or of a plan it dropped.
+: APPLY ( ^pass -- pass-event )
+   {: x :}
+   x PASS-RUN @ REPLAY-STEP MATCH replay-step
+      root-changed OF construct pass-event root-changed ENDOF
+      report OF {: n fresh:bool :}
+         n x PASS-APPLIED !
+         x REMOVE-COPIES
+         fresh x PASS-PLANNING @ LEFT? or if
+            construct pass-event fresh
+         else
+            construct pass-event ok
+         then
+      ENDOF
+   ;MATCH ;
+
+\ Rust's reconcile_published after its last replay, APPLY having removed
+\ the copies and pruned the journal: the expired recovery payloads
+\ removed, the report filled.
 : FINISH ( ^pass -- )
    {: x :}
-   x JOURNAL@ {: j :}
-   \ Retirement runs here, after every download of the pass has ended: RECOVER and
-   \ APPLY run each to its end, one at a time, so no download holds a stage now.
-   x PASS-RUN @ RETIRE-STAGES
-   j JOURNAL:PRUNE-COMPLETED-WORK drop
-   j x PASS-RECOVERY @ REPLAY:PRUNE-COMPLETED-RECOVERIES drop
-
-   j x ARENA@ JOURNAL:PENDING-UPLOAD-CONTENT {: kept :}
-   x FILL-REPORT
-   x PASS-RUN @ STAGING$ [: kept RETAINED? ;] x ARENA@
-   LOCAL:REMOVE-UNREFERENCED-UPLOAD-STAGES drop ;
+   x JOURNAL@ x PASS-RECOVERY @ REPLAY:PRUNE-COMPLETED-RECOVERIES drop
+   x FILL-REPORT ;
 
 \ One pass, after formal/SyncPass.tla. A pass that ends early leaves the
 \ journal's plans for the next pass to replay.
