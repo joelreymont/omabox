@@ -29,7 +29,8 @@
 \ inventory and hash cache, and stages in the connection's temporary
 \ tables only what differs: the rows that changed and the paths and
 \ hashes gone. Its publish applies them in SQL, so an unchanged row keeps
-\ its rowid and an unchanged scan writes nothing.
+\ its rowid and an unchanged scan writes nothing. Between scans, completing
+\ an operation that made a file or folder here adds its missing local row.
 \ A full listing stages its changes in temporary tables too, a batch per
 \ transaction, as the rows they leave; its publish streams those rows
 \ into the remote inventory, each path spelled at every part by the
@@ -4724,8 +4725,51 @@ STRUCTURE operation-state
       WHERE operation_id = ?1 AND status = 'pending'" [: id OPERATION-ID>N 1 SQLITE:BIND-INT SQLITE:STEP drop ;]
    SQLITE:WITH-STATEMENT ;
 
-\ The final operation, its plan and the actual baseline completed; the
-\ path's conflicts are resolved.
+: FOLDER-SEEN ( -- MODEL:observation<MODEL:local> )
+   MODEL-OBSERVATION:DIRECTORY ;
+
+\ The local record of Dropbox's file installed at the path.
+: FILE-HERE ( MODEL:remote MODEL:path -- MODEL:local-record )
+   {: r path :}
+   r MODEL-REMOTE:UNMAKE drop {: h:DROPBOX:hash :}
+   path h MODEL-LOCAL:MAKE MODEL-OBSERVATION:PRESENT
+   MODEL-LOCAL--RECORD:MAKE ;
+
+\ What the completed operation left at the path on the local disk, if it
+\ makes a file or folder there. One that makes it on Dropbox proves nothing
+\ here: its path may have been deleted locally since it was planned.
+: MADE-HERE
+   ( MODEL:operation MODEL:path -- option<MODEL:local-record> )
+   {: path :}
+   MATCH MODEL:operation
+      create-local-directory OF
+         path FOLDER-SEEN MODEL-LOCAL--RECORD:MAKE OPTION:SOME
+      ENDOF
+      install-local OF path FILE-HERE OPTION:SOME ENDOF
+      replace-local OF drop path FILE-HERE OPTION:SOME ENDOF
+      create-remote-directory OF NO-LOCAL ENDOF
+      delete-local-directory OF NO-LOCAL ENDOF
+      delete-remote-directory OF NO-LOCAL ENDOF
+      create-remote OF drop NO-LOCAL ENDOF
+      preserve-local OF drop NO-LOCAL ENDOF
+      delete-local OF drop NO-LOCAL ENDOF
+      preserve-remote OF drop NO-LOCAL ENDOF
+      replace-remote OF drop drop NO-LOCAL ENDOF
+      delete-remote OF drop NO-LOCAL ENDOF
+   ;MATCH ;
+
+\ The record's local row, unless a row has its key: until the next scan a
+\ baseline with no local row reads as deleted here.
+: ADD-LOCAL ( SQLITE:connection MODEL:local-record ^ARENA:arena -- )
+   {: c r ar :}
+   c s" INSERT INTO local_observations(
+         path, canonical_path, kind, content
+      ) SELECT ?1, ?3, ?2, ?4 WHERE NOT EXISTS (
+         SELECT 1 FROM local_observations WHERE canonical_path = ?3)"
+   [: r ar LOCAL-INSERTED ;] SQLITE:WITH-STATEMENT ;
+
+\ The final operation, its plan and the actual baseline completed, with
+\ the local row of what it made here; the path's conflicts are resolved.
 : COMPLETE-FINAL
    ( SQLITE:connection operation-id operation-state MODEL:operation
      MODEL:baseline ^ARENA:arena -- operation-completion )
@@ -4736,6 +4780,10 @@ STRUCTURE operation-state
    s OPERATION-STATE-UNMAKE {: plan ordinal done:bool path json:str :}
    c id MARK-COMPLETED
    c path b ar WRITE-BASELINE
+   o path MADE-HERE MATCH option
+      none OF ENDOF
+      some OF {: r :} c r ar ADD-LOCAL ENDOF
+   ;MATCH
    c path ar MODEL:FOLD RETIRE-CONFLICTS
    c plan FINISH-PLAN
    c plan START-RECOVERY-RETENTION
@@ -4843,7 +4891,8 @@ STRUCTURE operation-state
 public
 
 \ Completes one operation in its plan's order; the final one completes
-\ its plan and writes its resulting baseline in the same transaction.
+\ its plan and writes its resulting baseline, and the local row of a file
+\ or folder it made here, in the same transaction.
 : COMPLETE-OPERATION
    ( journal operation-id option<MODEL:baseline> ^ARENA:arena
      -- operation-completion )

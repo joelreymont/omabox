@@ -129,14 +129,16 @@ directory, unknown or gone) over stored rows that are current unless a
 publication dropped them, and what the running scan stages at its path. A
 change in a watched folder queues an event while the watch is not blind, else
 is lost; an overflow drops an event and queues a loss; a folder replaced by a
-look-alike loses its watch and changes its parent; a folder moved away during
-a scan and back changes its parent, and both watches hear it. Hearing runs
-before a scan, and a throw while hearing steps lost. A scan starts as the
-table says and walks: a full one from the root, an armed one from each stirred
-record in path order, each entering a folder its listing leads to unless the
-folder's record is clean, which takes the record's own watch and a directory
-row. A listing that cannot reach a child before adding its watch publishes it
-unknown, stages its rows gone and leaves its record as it was; one that finds
+look-alike loses its watch and changes its parent; a folder moved away and
+back changes its parent, and both watches hear it. Between scans the task makes
+a child's folder, or finds it there, then records its row unless it has one; no
+hearing or scan comes between. Hearing runs before a scan, and a throw while
+hearing steps lost. A scan starts as the table says and walks: a full
+one from the root, an armed one from each stirred record in path order, each
+entering a folder its listing leads to unless the folder's record is clean,
+which takes the record's own watch and a directory row. A listing that
+cannot reach a child before adding its watch publishes it unknown, stages its
+rows gone and leaves its record as it was; one that finds
 the child changing once its watch is added publishes it unknown and leaves it
 tried. A stirred folder's listing restates its own row; a stirred record
 already staged, missing, replaced or answered by another wd stays tried, and a

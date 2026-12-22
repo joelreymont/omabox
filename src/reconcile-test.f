@@ -187,7 +187,8 @@
 \ The pass against the fake Dropbox, Rust's test of the same name:
 \ - one_reconciliation_pass_synchronizes_files_in_both_directions, with
 \   replayed 2 and blocked 0 as its download installs in the pass, no
-\   account request, and the upload's argument as DROPBOX writes it
+\   account request, the download's local row recorded with its install,
+\   and the upload's argument as DROPBOX writes it
 \ Stale installs against the fake Dropbox, Rust's tests of the same
 \ names, with no account request and the fake's upload taking rev 01701
 \ where Rust scripts one:
@@ -324,6 +325,13 @@
 \ - child_created_after_scan_forces_an_immediate_directory_rescan, the
 \   fake's listing hook writing the child where Rust's gate does
 \ - nonempty_directory_delete_reobserves_and_syncs_the_new_child
+\ - A-STOPPED-FIRST-SYNC-DELETES-NOTHING: a first sync whose download is
+\   answered 500 ends with both listed folders made; its status shows
+\   neither as deleted here, and the pass over the reopened journal
+\   installs the file, both folders kept and no delete sent.
+\ - A-DELETION-SCANNED-BEFORE-ITS-REMOTE-CREATE-REACHES-DROPBOX: a folder
+\   and a file whose creates are answered 500 are deleted here and scanned;
+\   the next pass completes the creates, then sends both deletes.
 \ The root and exclusions against the fake Dropbox, Rust's tests of the
 \ same names:
 \ - replaced_local_root_never_replays_pending_deletion
@@ -4163,6 +4171,9 @@ TYPED-VARIABLE RACED-INSTALL str
    x REPLAY-STEP REPORTED 0 T=
    x s" download.txt" IN-ROOT REMOTE$ HOLDS-BYTES
    x s" download.txt" REMOTE$ s" rev-download" ar REMOTE-FILE BASELINE-AT
+   x RUN-JOURNAL @ s" download.txt" ar CANONICAL ar LOCAL-AT
+   REMOTE$ ar IDENTITY MODEL-LOCAL:MAKE LOCAL-PRESENT
+   MODEL:LOCAL-OBSERVATION= TTRUE
    x s" upload.txt" UPLOAD$ s" 01701" ar REMOTE-FILE BASELINE-AT
    x PENDING-OF VEC:COUNT 0 T=
    x RUN-JOURNAL @ ar JOURNAL:CONFLICTS VEC:COUNT 0 T=
@@ -7631,6 +7642,109 @@ $180 constant MODE-0600
    d x OPENED-AGAIN
    d x STEP-GONE ;
 
+: FIRST-SYNC$ ( -- str ) s" bytes of a first sync" ;
+
+\ The folders /empty and /full and the file /full/a.txt, which the fake
+\ serves, on one listing page, then a delta of nothing.
+: FIRST-SYNC-SERVED ( ^ARENA:arena -- )
+   {: ar :}
+   FIRST-SYNC$ ar IDENTITY {: h:DROPBOX:hash :}
+   s" full/a.txt" s" rev-first" FIRST-SYNC$ ar SERVES
+   [: s" /empty" dup FOLDER-JSON+ COMMA+
+      s" /full" dup FOLDER-JSON+ COMMA+
+      s" /full/a.txt" dup s" rev-first" h FILE-JSON+ ;]
+   ar ENTRIES s" cursor-first" false PAGE
+   s" cursor-first" ar EMPTY-PAGE ;
+
+\ The closed journal's status names nothing deleted here; the journal is
+\ opened again.
+: NONE-SHOWN-DELETED ( str ^run -- )
+   {: d:str x :}
+   x RUN-JOURNAL @ JOURNAL:CLOSE
+   d x JOURNAL-FILE x RUN-ARENA @ ATTENTION:RENDER
+   s" deleted here" STR:CONTAINS? TFALSE
+   d x OPENED-AGAIN ;
+
+: FIRST-SYNC-SEEN$ ( -- str )
+   SB-RESET s" /2/files/list_folder /2/files/download " SB-APPEND
+   s" /2/files/download /2/files/list_folder/continue" SB-APPEND SB$ ;
+
+: A-STOPPED-FIRST-SYNC-DELETES-NOTHING ( ^ARENA:arena -- )
+   {: ar :}
+   s" a_stopped_first_sync_deletes_nothing" T-LABEL
+   TEST-DROPBOX:RESET
+   ar FIRST-SYNC-SERVED SERVER-ERROR
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x RUN-JOURNAL @ s" dbid:account" s" namespace" s" "
+   JOURNAL-DROPBOX--BINDING:MAKE ar JOURNAL:BIND-DROPBOX-ROOT BOUND-ANY
+   [: x rec PASSED PASS-ANY ;] REPLAY:E-DROPBOX TTHROWSQ
+   x s" empty" SYNCED-DIRECTORY
+   x s" full" SYNCED-DIRECTORY
+   x PENDING-OF VEC:COUNT 1 T=
+   d x NONE-SHOWN-DELETED
+   x rec PASSED COMPLETE drop
+   x s" empty" SYNCED-DIRECTORY
+   x s" full" SYNCED-DIRECTORY
+   x s" full/a.txt" IN-ROOT FIRST-SYNC$ HOLDS-BYTES
+   x s" full/a.txt" FIRST-SYNC$ s" rev-first" ar REMOTE-FILE BASELINE-AT
+   x PENDING-OF VEC:COUNT 0 T=
+   DELETE$ TEST-DROPBOX:CALLS 0 T=
+   TEST-DROPBOX:SEEN$ FIRST-SYNC-SEEN$ T$=
+   d x STEP-GONE ;
+
+: NOTE$ ( -- str ) s" a note deleted before its upload ended" ;
+
+\ The folder /made and the file /note.txt, as Dropbox lists them once made.
+: MADE-LISTED ( ^ARENA:arena -- )
+   {: ar :}
+   NOTE$ ar IDENTITY {: h:DROPBOX:hash :}
+   [: s" /made" dup FOLDER-JSON+ COMMA+
+      s" /note.txt" dup s" rev-note" h FILE-JSON+ ;]
+   ar ENTRIES s" cursor-made" false PAGE
+   s" cursor-made" ar EMPTY-PAGE
+   [: s" /made" dup FOLDER-JSON+ ;] DELETE$ METADATA-ANSWERS
+   [: s" /note.txt" dup s" rev-note" h FILE-JSON+ ;]
+   DELETE$ METADATA-ANSWERS ;
+
+: CREATES-REFUSED ( -- )
+   s" /2/files/create_folder_v2" 500 s" " s" " s" {}"
+   TEST-DROPBOX:ROUTE-SCRIPT!
+   UPLOAD-ROUTE$ 500 s" " s" " s" {}" TEST-DROPBOX:ROUTE-SCRIPT! ;
+
+: CREATES-ANSWERED ( ^ARENA:arena -- )
+   {: ar :}
+   NOTE$ ar IDENTITY {: h:DROPBOX:hash :}
+   s" /made" FOLDER-MADE
+   SB-RESET s" /note.txt" dup s" rev-note" h FILE-JSON+
+   UPLOAD-ROUTE$ 200 s" " s" " SB$ TEST-DROPBOX:ROUTE-SCRIPT! ;
+
+\ Both creates stay pending; the person deletes both and a scan publishes
+\ that; the next pass completes the creates, then sends both deletes.
+: A-DELETION-SCANNED-BEFORE-ITS-REMOTE-CREATE-REACHES-DROPBOX
+   ( ^ARENA:arena -- )
+   {: ar :}
+   s" a_deletion_scanned_before_its_remote_create_reaches_dropbox" T-LABEL
+   TEST-DROPBOX:RESET
+   s" cursor-none" ar EMPTY-PAGE
+   CREATES-REFUSED
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x s" made" MKDIR-IN
+   x s" note.txt" NOTE$ WRITE-IN
+   x rec PASSED COMPLETE drop
+   x PENDING-OF VEC:COUNT 2 T=
+   x s" made" IN-ROOT FS:REMOVE-DIR
+   x s" note.txt" IN-ROOT FS:REMOVE-FILE
+   x SCAN-PUBLISHED VEC:COUNT 0 T=
+   ar CREATES-ANSWERED
+   ar MADE-LISTED
+   x rec PASSED COMPLETE drop
+   DELETE$ TEST-DROPBOX:CALLS 2 T=
+   x s" made" NO-BASELINE? TTRUE
+   x s" note.txt" NO-BASELINE? TTRUE
+   d x STEP-GONE ;
+
 \ The listing, then the probe, with no delete between or after.
 : TWO-LISTS$ ( -- str ) s" /2/files/list_folder /2/files/list_folder" ;
 
@@ -7725,6 +7839,8 @@ TYPED-VARIABLE RACED str
    ar REMOTE-DIRECTORY-DELETION-REMOVES-LOCAL-DIRECTORIES-DEEPEST-FIRST
    ar LOCAL-DIRECTORY-DELETION-REMOVES-DROPBOX-DIRECTORIES-AFTER-THEIR-ENTRIES
    ar LOCAL-DIRECTORY-DELETION-WAITS-FOR-UNSYNCHRONIZED-DROPBOX-ENTRIES
+   ar A-STOPPED-FIRST-SYNC-DELETES-NOTHING
+   ar A-DELETION-SCANNED-BEFORE-ITS-REMOTE-CREATE-REACHES-DROPBOX
    ar DROPBOX-DIRECTORY-THAT-GAINED-AN-ENTRY-IS-NOT-DELETED-FROM-A-STALE-INVENTORY
    ar CHILD-CREATED-AFTER-SCAN-FORCES-AN-IMMEDIATE-DIRECTORY-RESCAN
    ar NONEMPTY-DIRECTORY-DELETE-REOBSERVES-AND-SYNCS-THE-NEW-CHILD ;

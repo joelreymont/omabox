@@ -10,8 +10,10 @@
 \* publication dropped them. A change in a folder queues an event when it
 \* is watched, else none; an overflow drops the event and queues a loss;
 \* a folder replaced by a look-alike loses its watch, queues an ignored
-\* event and changes its parent; one moved away during a scan, and back,
-\* changes its parent, and both watches hear it. Hearing, only before a
+\* event and changes its parent; one moved away, and back, changes its
+\* parent, and both watches hear it. Between scans the task makes a
+\* child's folder, or finds it there, then records its row unless it has
+\* one; no hearing or scan comes between. Hearing, only before a
 \* scan, stirs, forgets or steps lost, as a throw while hearing does. A
 \* scan starts per the table and walks: a full one from the root, an
 \* armed one from each stirred record in path order; either enters a
@@ -27,7 +29,8 @@
 \* at paths it staged gone, or is abandoned; one that throws ends with no
 \* step. dirty holds the folders changed since their last published
 \* listing, fresh those the running scan listed with no change since,
-\* away the folder moved off its path.
+\* away the folder moved off its path, made the one the task made or
+\* found, its row still to be recorded.
 EXTENDS FiniteSets
 Folders == {"root", "a", "b"}
 Children == {"a", "b"}
@@ -52,9 +55,9 @@ Rows == {"dir", "unknown", "gone"}
 Stages == {"none", "seen", "listed", "unknown", "gone"}
 
 VARIABLES state, ev, rec, watched, queued, forgot, overflow,
-          dirty, fresh, phase, todo, row, current, staged, away
+          dirty, fresh, phase, todo, row, current, staged, away, made
 vars == <<state, ev, rec, watched, queued, forgot, overflow,
-          dirty, fresh, phase, todo, row, current, staged, away>>
+          dirty, fresh, phase, todo, row, current, staged, away, made>>
 kernel == <<watched, queued, forgot, overflow>>
 stored == <<row, current>>
 
@@ -101,6 +104,7 @@ Init ==
     /\ current = [f \in Folders |-> TRUE]
     /\ staged = NoStage
     /\ away = {}
+    /\ made = {}
 
 ChangedIn(S) ==
     /\ dirty' = [f \in Folders |-> dirty[f] \/ f \in S]
@@ -113,7 +117,7 @@ Change(f) ==
     /\ queued' = IF watched[f] THEN queued \cup {f} ELSE queued
     /\ ev' = None
     /\ UNCHANGED <<state, rec, watched, forgot, overflow, phase, todo,
-                   stored, staged, away>>
+                   stored, staged, away, made>>
 
 \* A change whose event the full queue dropped.
 Overflow(f) ==
@@ -122,7 +126,7 @@ Overflow(f) ==
     /\ overflow' = TRUE
     /\ ev' = None
     /\ UNCHANGED <<state, rec, watched, queued, forgot, phase, todo,
-                   stored, staged, away>>
+                   stored, staged, away, made>>
 
 \* f replaced at its path by a look-alike: the kernel drops its watch and
 \* queues IN-IGNORED, and the parent's watch hears the entry change. Its
@@ -135,7 +139,8 @@ Replace(f) ==
     /\ queued' =
         IF watched[Parent[f]] THEN queued \cup {Parent[f]} ELSE queued
     /\ ev' = None
-    /\ UNCHANGED <<state, rec, overflow, phase, todo, stored, staged, away>>
+    /\ UNCHANGED <<state, rec, overflow, phase, todo, stored, staged, away,
+                   made>>
 
 \* f moved off its path or back: its own watch hears IN-MOVE-SELF and its
 \* parent's the entry, each while watched.
@@ -144,11 +149,12 @@ Moves(f) ==
     /\ queued' = queued \cup {g \in {f, Parent[f]} : watched[g]}
     /\ ev' = None
     /\ UNCHANGED <<state, rec, watched, forgot, overflow, phase, todo,
-                   stored, staged>>
+                   stored, staged, made>>
 
-\* One folder at a time moves away during a scan; it may return at once.
+\* One folder at a time moves away, between scans or during one; it may
+\* return at once.
 Away(f) ==
-    /\ phase = "listing" /\ away = {}
+    /\ phase \in {"idle", "listing"} /\ away = {}
     /\ away' = {f}
     /\ Moves(f)
 
@@ -165,7 +171,7 @@ Heard(f) ==
 \* WATCH-HEAR, before a scan starts: a loss steps lost; else each event
 \* stirs or forgets.
 Hear ==
-    /\ phase = "idle"
+    /\ phase = "idle" /\ made = {}
     /\ queued # {} \/ forgot # {} \/ overflow
     /\ IF overflow
        THEN Step("lost", rec)
@@ -173,32 +179,32 @@ Hear ==
             /\ queued' = {} /\ forgot' = {}
             /\ ev' = None
             /\ UNCHANGED <<state, watched, overflow>>
-    /\ UNCHANGED <<dirty, fresh, phase, todo, stored, staged, away>>
+    /\ UNCHANGED <<dirty, fresh, phase, todo, stored, staged, away, made>>
 
 \* HEARD-ALL: a throw while reading the events, whatever its code, steps
 \* lost before it is rethrown, so the events it read cannot hide.
 HearThrown ==
-    /\ phase = "idle"
+    /\ phase = "idle" /\ made = {}
     /\ queued # {} \/ forgot # {} \/ overflow
     /\ Step("lost", rec)
-    /\ UNCHANGED <<dirty, fresh, phase, todo, stored, staged, away>>
+    /\ UNCHANGED <<dirty, fresh, phase, todo, stored, staged, away, made>>
 
 \* A read failure, an unmount, or a root self-event.
 Lose ==
     /\ state # "blind"
     /\ Step("lost", rec)
-    /\ UNCHANGED <<dirty, fresh, phase, todo, stored, staged, away>>
+    /\ UNCHANGED <<dirty, fresh, phase, todo, stored, staged, away, made>>
 
 Doubt ==
     /\ Step("doubt", rec)
-    /\ UNCHANGED <<dirty, fresh, phase, todo, stored, staged, away>>
+    /\ UNCHANGED <<dirty, fresh, phase, todo, stored, staged, away, made>>
 
 Begin ==
-    /\ phase = "idle"
+    /\ phase = "idle" /\ made = {}
     /\ phase' = "starting"
     /\ ev' = None
     /\ UNCHANGED <<state, rec, kernel, dirty, fresh, todo, stored, staged,
-                   away>>
+                   away, made>>
 
 \* WATCH-STARTED: armed, a step on start or, past the hour, due; one
 \* still armed walks from the stirred records.
@@ -208,20 +214,20 @@ StartArmed ==
         /\ Step(e, rec)
         /\ phase' =
             IF Moved(state, e) = "armed" THEN "listing" ELSE "opening"
-    /\ UNCHANGED <<dirty, fresh, todo, stored, staged, away>>
+    /\ UNCHANGED <<dirty, fresh, todo, stored, staged, away, made>>
 
 StartArming ==
     /\ phase = "starting" /\ state = "arming"
     /\ Step("start", rec)
     /\ phase' = "opening"
-    /\ UNCHANGED <<dirty, fresh, todo, stored, staged, away>>
+    /\ UNCHANGED <<dirty, fresh, todo, stored, staged, away, made>>
 
 StartBlind ==
     /\ phase = "starting" /\ state = "blind"
     /\ phase' = "opening"
     /\ ev' = None
     /\ UNCHANGED <<state, rec, kernel, dirty, fresh, todo, stored, staged,
-                   away>>
+                   away, made>>
 
 \* A new instance, or a refused one; either way the walk is full, from
 \* the root.
@@ -230,7 +236,7 @@ Open ==
     /\ \E e \in {"start", "refused"} : Step(e, rec)
     /\ phase' = "listing"
     /\ todo' = {"root"}
-    /\ UNCHANGED <<dirty, fresh, stored, staged, away>>
+    /\ UNCHANGED <<dirty, fresh, stored, staged, away, made>>
 
 \* WATCH-CLEAN?: f's record names the wd its watch answers, so f kept the
 \* watch the record was made with, is clean, and f's row is a directory.
@@ -267,7 +273,7 @@ ListUnknown(f) ==
     /\ Visiting(f) /\ f # "root"
     /\ Unseen(f, "unknown")
     /\ ev' = None
-    /\ UNCHANGED <<state, rec, kernel, dirty, phase, stored, away>>
+    /\ UNCHANGED <<state, rec, kernel, dirty, phase, stored, away, made>>
 
 \* f's watch added and f clean: its row is restated, nothing beneath it
 \* walked.
@@ -277,7 +283,8 @@ ListSkipped(f) ==
     /\ staged' = [staged EXCEPT ![f] = "seen"]
     /\ todo' = todo \ {f}
     /\ ev' = None
-    /\ UNCHANGED <<state, rec, kernel, dirty, fresh, phase, stored, away>>
+    /\ UNCHANGED <<state, rec, kernel, dirty, fresh, phase, stored,
+                   away, made>>
 
 \* f's watch added: an unwatched f gets a new wd, so the old wd's pending
 \* IN-IGNORED forgets no record at f.
@@ -294,7 +301,7 @@ List(f) ==
     /\ rec' = [rec EXCEPT ![f] = "listed"]
     /\ Lists(f)
     /\ ev' = None
-    /\ UNCHANGED <<state, queued, overflow, dirty, phase, stored, away>>
+    /\ UNCHANGED <<state, queued, overflow, dirty, phase, stored, away, made>>
 
 \* f's watch added and recorded, then f found changing: f is published
 \* unknown, its rows staged gone, and tried.
@@ -305,7 +312,7 @@ ListFailed(f) ==
     /\ rec' = [rec EXCEPT ![f] = "tried"]
     /\ Unseen(f, "unknown")
     /\ ev' = None
-    /\ UNCHANGED <<state, queued, overflow, dirty, phase, stored, away>>
+    /\ UNCHANGED <<state, queued, overflow, dirty, phase, stored, away, made>>
 
 \* A blind watch adds no watch and lists f.
 ListBlind(f) ==
@@ -313,7 +320,7 @@ ListBlind(f) ==
     /\ state = "blind"
     /\ Lists(f)
     /\ ev' = None
-    /\ UNCHANGED <<state, rec, kernel, dirty, phase, stored, away>>
+    /\ UNCHANGED <<state, rec, kernel, dirty, phase, stored, away, made>>
 
 \* inotify refuses f's watch; f is still listed.
 Refuse(f) ==
@@ -321,7 +328,7 @@ Refuse(f) ==
     /\ state # "blind"
     /\ Step("refused", rec)
     /\ Lists(f)
-    /\ UNCHANGED <<dirty, phase, stored, away>>
+    /\ UNCHANGED <<dirty, phase, stored, away, made>>
 
 \* NEXT-STIRRED: the stirred record first in path byte order, once the
 \* walk from the one before it is done.
@@ -343,7 +350,7 @@ StirredTried(f) ==
     /\ rec' = [rec EXCEPT ![f] = "tried"]
     /\ ev' = None
     /\ UNCHANGED <<state, kernel, dirty, fresh, phase, todo, stored,
-                   staged, away>>
+                   staged, away, made>>
 
 \* STIRRED-WATCHED: the folder opened at f's path answers its record's wd
 \* and is listed, its own row restated.
@@ -353,14 +360,14 @@ StirredListed(f) ==
     /\ rec' = [rec EXCEPT ![f] = "listed"]
     /\ Lists(f)
     /\ ev' = None
-    /\ UNCHANGED <<state, kernel, dirty, phase, stored, away>>
+    /\ UNCHANGED <<state, kernel, dirty, phase, stored, away, made>>
 
 \* inotify refuses the opened folder's watch.
 StirredRefused(f) ==
     /\ Stirred(f) /\ ~Staged(f) /\ Here(f)
     /\ state # "blind"
     /\ Step("refused", rec)
-    /\ UNCHANGED <<dirty, fresh, phase, todo, stored, staged, away>>
+    /\ UNCHANGED <<dirty, fresh, phase, todo, stored, staged, away, made>>
 
 Cleaned(f) ==
     CASE staged[f] = "gone" -> "none"
@@ -394,22 +401,45 @@ Publish ==
     /\ current' = [f \in Folders |-> Kept(f)]
     /\ dirty' = [f \in Folders |-> dirty[f] /\ ~fresh[f]]
     /\ Ended
-    /\ UNCHANGED away
+    /\ UNCHANGED <<away, made>>
 
 \* WITH-SCAN drops what an unpublished scan staged and stirs again what
 \* it listed or tried.
 Abandon ==
     /\ phase = "listing"
     /\ Step("abandoned", [f \in Folders |-> Restirred(f)])
-    /\ UNCHANGED <<dirty, stored, away>>
+    /\ UNCHANGED <<dirty, stored, away, made>>
     /\ Ended
 
 Throw ==
     /\ phase = "listing"
     /\ rec' = [f \in Folders |-> Restirred(f)]
     /\ ev' = None
-    /\ UNCHANGED <<state, kernel, dirty, stored, away>>
+    /\ UNCHANGED <<state, kernel, dirty, stored, away, made>>
     /\ Ended
+
+\* The task makes f's folder, or finds it there, between scans.
+Make(f) ==
+    /\ phase = "idle" /\ made = {}
+    /\ Here(Parent[f])
+    /\ made' = {f}
+    /\ IF f \in away
+       THEN /\ away' = {}
+            /\ ChangedIn({f, Parent[f]})
+            /\ watched' = [watched EXCEPT ![f] = FALSE]
+            /\ queued' =
+                IF watched[Parent[f]] THEN queued \cup {Parent[f]} ELSE queued
+       ELSE UNCHANGED <<away, dirty, fresh, watched, queued>>
+    /\ ev' = None
+    /\ UNCHANGED <<state, rec, forgot, overflow, phase, todo, stored, staged>>
+
+\* COMPLETE-FINAL: its row is recorded unless it has one.
+Complete(f) ==
+    /\ made = {f} /\ made' = {}
+    /\ row' = [row EXCEPT ![f] = IF @ = "gone" THEN "dir" ELSE @]
+    /\ ev' = None
+    /\ UNCHANGED <<state, rec, kernel, dirty, fresh, phase, todo, current,
+                   staged, away>>
 
 Next ==
     \/ \E f \in Folders :
@@ -418,6 +448,7 @@ Next ==
         \/ ListUnknown(f) \/ ListSkipped(f)
         \/ StirredTried(f) \/ StirredListed(f) \/ StirredRefused(f)
     \/ \E f \in Children : Replace(f) \/ Away(f) \/ Back(f)
+    \/ \E f \in Children : Make(f) \/ Complete(f)
     \/ Hear \/ HearThrown \/ Lose \/ Doubt
     \/ Begin \/ StartArmed \/ StartArming \/ StartBlind \/ Open
     \/ Publish \/ Abandon \/ Throw
@@ -439,6 +470,7 @@ TypeOK ==
     /\ staged \in [Folders -> Stages]
     /\ staged["root"] \in {"none", "seen", "listed"}
     /\ away \subseteq Children
+    /\ made \subseteq Children
 
 \* Only a published scan cleans a record; a blind watch holds none, as the
 \* model drops what nothing reads; a clean record is never at a gone row,
@@ -471,5 +503,13 @@ Covered(f) == \E g \in Path(f) : row[g] = "unknown"
 Unhidden ==
     phase = "idle" /\ state = "armed" /\ ~overflow =>
         \A f \in Folders : Stale(f) /\ ~Covered(f) => Recorded(f)
+
+\* A child gone from disk whose row says it is there is found again.
+Dropped ==
+    phase = "idle" /\ state = "armed" /\ ~overflow =>
+        \A f \in Children :
+            /\ f \in away /\ row[f] = "dir"
+            /\ Here(Parent[f]) /\ ~Covered(Parent[f])
+            => Recorded(Parent[f])
 
 ====
