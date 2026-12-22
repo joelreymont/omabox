@@ -332,6 +332,9 @@
 \ - A-DELETION-SCANNED-BEFORE-ITS-REMOTE-CREATE-REACHES-DROPBOX: a folder
 \   and a file whose creates are answered 500 are deleted here and scanned;
 \   the next pass completes the creates, then sends both deletes.
+\ - A-REPLACED-FILE-GETS-ITS-MISSING-LOCAL-ROW: a file is away for one pass,
+\   whose scan drops its local row and whose listing is answered 500; back
+\   again, its replacement records its row.
 \ The root and exclusions against the fake Dropbox, Rust's tests of the
 \ same names:
 \ - replaced_local_root_never_replays_pending_deletion
@@ -7745,6 +7748,43 @@ $180 constant MODE-0600
    x s" note.txt" NO-BASELINE? TTRUE
    d x STEP-GONE ;
 
+\ A pass that a request answered 500 ends, the replacement still pending.
+: REPLACEMENT-WAITS ( ^run str -- )
+   {: x rec:str :}
+   [: x rec PASSED PASS-ANY ;] REPLAY:E-DROPBOX TTHROWSQ
+   x PENDING-OF VEC:COUNT 1 T= ;
+
+\ The journal's local observation of file.txt is want.
+: FILE-SEEN ( ^run MODEL:observation<MODEL:local> -- )
+   {: x want :}
+   x RUN-ARENA @ {: ar :}
+   x RUN-JOURNAL @ s" file.txt" ar CANONICAL ar LOCAL-AT
+   want MODEL:LOCAL-OBSERVATION= TTRUE ;
+
+: A-REPLACED-FILE-GETS-ITS-MISSING-LOCAL-ROW ( ^ARENA:arena -- )
+   {: ar :}
+   s" a_replaced_file_gets_its_missing_local_row" T-LABEL
+   TEST-DROPBOX:RESET
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   s" file.txt" s" rev-old" OBSOLETE$ ar SERVES
+   s" file.txt" s" rev-old" OBSOLETE$ s" cursor-old" ar LISTED-ALONE
+   x rec PASSED COMPLETE drop
+   s" file.txt" s" rev-new" REMOTE$ ar SERVES
+   s" file.txt" s" rev-new" REMOTE$ s" cursor-new" ar LISTED-ALONE
+   SERVER-ERROR
+   x rec REPLACEMENT-WAITS
+   d s" away.txt" ar TEST-CLIENT:INSIDE {: away:str :}
+   x s" file.txt" IN-ROOT away FS:RENAME-FILE
+   CONTINUE$ 500 s" " s" " s" {}" TEST-DROPBOX:ROUTE-SCRIPT!
+   x rec REPLACEMENT-WAITS
+   x LOCAL-ABSENT FILE-SEEN
+   away x s" file.txt" IN-ROOT FS:RENAME-FILE
+   x REPLAY-STEP REPORTED 1 T=
+   x s" file.txt" IN-ROOT REMOTE$ HOLDS-BYTES
+   x REMOTE$ ar IDENTITY MODEL-LOCAL:MAKE LOCAL-PRESENT FILE-SEEN
+   d x STEP-GONE ;
+
 \ The listing, then the probe, with no delete between or after.
 : TWO-LISTS$ ( -- str ) s" /2/files/list_folder /2/files/list_folder" ;
 
@@ -7841,6 +7881,7 @@ TYPED-VARIABLE RACED str
    ar LOCAL-DIRECTORY-DELETION-WAITS-FOR-UNSYNCHRONIZED-DROPBOX-ENTRIES
    ar A-STOPPED-FIRST-SYNC-DELETES-NOTHING
    ar A-DELETION-SCANNED-BEFORE-ITS-REMOTE-CREATE-REACHES-DROPBOX
+   ar A-REPLACED-FILE-GETS-ITS-MISSING-LOCAL-ROW
    ar DROPBOX-DIRECTORY-THAT-GAINED-AN-ENTRY-IS-NOT-DELETED-FROM-A-STALE-INVENTORY
    ar CHILD-CREATED-AFTER-SCAN-FORCES-AN-IMMEDIATE-DIRECTORY-RESCAN
    ar NONEMPTY-DIRECTORY-DELETE-REOBSERVES-AND-SYNCS-THE-NEW-CHILD ;
