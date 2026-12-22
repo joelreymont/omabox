@@ -347,6 +347,11 @@
 \   answered 500 ends with both listed folders made; its status shows
 \   neither as deleted here, and the pass over the reopened journal
 \   installs the file, both folders kept and no delete sent.
+\ - LOST-LOCAL-ROWS-COME-BACK-BEFORE-PLANNING: a synced journal reopened
+\   with baselines but no local row, as release 0.2.1 could leave one:
+\   the next pass scans every row back before it plans, so it sends no
+\   delete, keeps both folders and the file, and its status shows
+\   nothing as deleted here.
 \ - A-DELETION-SCANNED-BEFORE-ITS-REMOTE-CREATE-REACHES-DROPBOX: a folder
 \   and a file whose creates are answered 500 are deleted here and scanned;
 \   the next pass completes the creates, then sends both deletes.
@@ -401,6 +406,7 @@ require src/lib/time.f
 require src/lib/task.f
 require src/lib/json/pointer.f
 require src/lib/json/equal.f
+require src/lib/sqlite.f
 require src/test-formal.f
 require src/dropbox.f
 require src/test-dropbox.f
@@ -7882,6 +7888,49 @@ $180 constant MODE-0600
    TEST-DROPBOX:SEEN$ FIRST-SYNC-SEEN$ T$=
    d x STEP-GONE ;
 
+: LOCAL-ROWS ( ^run -- n ) RUN-JOURNAL @ JOURNAL:LOCAL-COUNT ;
+
+\ The run's journal closed, its local rows deleted, then opened again.
+: LOCAL-ROWS-LOST ( str ^run -- )
+   {: d:str x :}
+   x RUN-JOURNAL @ JOURNAL:CLOSE
+   d x JOURNAL-FILE SQLITE:OPEN {: c :}
+   c s" DELETE FROM local_observations" SQLITE:EXEC
+   c SQLITE:CLOSE
+   d x OPENED-AGAIN
+   x LOCAL-ROWS 0 T= ;
+
+\ The deletes of /empty, after its probe, and of /full/a.txt would be
+\ answered, so a pass that wrongly sends them ends and is counted.
+: WRONG-DELETES-ANSWERED ( ^ARENA:arena -- )
+   {: ar :}
+   FIRST-SYNC$ ar IDENTITY {: h:DROPBOX:hash :}
+   s" probe-empty" ar EMPTY-PAGE
+   [: s" /empty" dup FOLDER-JSON+ ;] DELETE$ METADATA-ANSWERS
+   [: s" /full/a.txt" dup s" rev-first" h FILE-JSON+ ;]
+   DELETE$ METADATA-ANSWERS ;
+
+: LOST-LOCAL-ROWS-COME-BACK-BEFORE-PLANNING ( ^ARENA:arena -- )
+   {: ar :}
+   s" lost_local_rows_come_back_before_planning" T-LABEL
+   TEST-DROPBOX:RESET
+   ar FIRST-SYNC-SERVED ar WRONG-DELETES-ANSWERED
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x RUN-JOURNAL @ s" dbid:account" s" namespace" s" "
+   JOURNAL-DROPBOX--BINDING:MAKE ar JOURNAL:BIND-DROPBOX-ROOT BOUND-ANY
+   x rec PASSED COMPLETE drop
+   d x LOCAL-ROWS-LOST
+   x rec PASSED COMPLETE drop
+   x LOCAL-ROWS 3 T=
+   DELETE$ TEST-DROPBOX:CALLS 0 T=
+   x s" empty" SYNCED-DIRECTORY
+   x s" full" SYNCED-DIRECTORY
+   x s" full/a.txt" IN-ROOT FIRST-SYNC$ HOLDS-BYTES
+   x PENDING-OF VEC:COUNT 0 T=
+   d x NONE-SHOWN-DELETED
+   d x STEP-GONE ;
+
 : NOTE$ ( -- str ) s" a note deleted before its upload ended" ;
 
 \ The folder /made and the file /note.txt, as Dropbox lists them once made.
@@ -8066,6 +8115,7 @@ TYPED-VARIABLE RACED str
    ar LOCAL-DIRECTORY-DELETION-REMOVES-DROPBOX-DIRECTORIES-AFTER-THEIR-ENTRIES
    ar LOCAL-DIRECTORY-DELETION-WAITS-FOR-UNSYNCHRONIZED-DROPBOX-ENTRIES
    ar A-STOPPED-FIRST-SYNC-DELETES-NOTHING
+   ar LOST-LOCAL-ROWS-COME-BACK-BEFORE-PLANNING
    ar A-DELETION-SCANNED-BEFORE-ITS-REMOTE-CREATE-REACHES-DROPBOX
    ar A-REPLACED-FILE-GETS-ITS-MISSING-LOCAL-ROW
    ar DROPBOX-DIRECTORY-THAT-GAINED-AN-ENTRY-IS-NOT-DELETED-FROM-A-STALE-INVENTORY
