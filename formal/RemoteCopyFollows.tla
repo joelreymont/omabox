@@ -16,12 +16,14 @@ Walks(l) ==
             OwnHeld("own") \/ PlacedHeld("own")
       [] l = <<"own", "changed", "taken">> -> Changed("own")
       [] l = <<"own", "occupied", "taken">> -> Occupied("own")
+      [] l = <<"own", "refused", "refused">> -> Refused("own")
       [] l = <<"reusing", "placed", "ready">> -> Placed("reusing")
       [] l = <<"reusing", "missing", "fetching">> -> PlanMissing
       [] l = <<"reusing", "held", "fetching">> ->
             PlanHeld \/ PlacedHeld("reusing")
       [] l = <<"reusing", "changed", "taken">> -> Changed("reusing")
       [] l = <<"reusing", "occupied", "taken">> -> Occupied("reusing")
+      [] l = <<"reusing", "refused", "refused">> -> Refused("reusing")
       [] l = <<"fetching", "staged", "installing">> -> FetchKept \/ FetchStaged
       [] l = <<"fetching", "mismatch", "unverified">> ->
             FetchFailed("unverified")
@@ -35,6 +37,7 @@ Walks(l) ==
             OwnHeld("installing") \/ PlacedHeld("installing")
       [] l = <<"installing", "changed", "taken">> -> Changed("installing")
       [] l = <<"installing", "occupied", "taken">> -> Occupied("installing")
+      [] l = <<"installing", "refused", "refused">> -> Refused("installing")
 Line(l) == At = l[1] /\ At' = l[3]
 Follows ==
     [][ /\ (At' # At \/ Run) =>

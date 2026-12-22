@@ -506,6 +506,16 @@
 \ - A-FOLDER-THAT-CANNOT-GO-BACK-ENDS-THE-PASS: the root read-only by then,
 \   the pass throws E-IO, the plan pending and nothing sent; the root
 \   writable, the next pass puts the folder back.
+\ Conflict copies the system refuses in ro/, made read-only, each in passes
+\ that sync another file and end with ro/f.txt blocked as refused, named by
+\ the status, its bytes and baseline kept; once due and ro/ writable, a
+\ pass places the copies and records the conflict:
+\ - A-REFUSED-CONFLICT-COPY-BLOCKS-ONLY-ITS-PATH: Dropbox's edit of the file
+\   held, the user edits it in place; its local copy waits out that block,
+\   then is refused.
+\ - A-REFUSED-DROPBOX-COPY-BLOCKS-ONLY-ITS-PATH: a file deleted here and
+\   edited on Dropbox, whose copy is refused before its download is asked
+\   for, and, ro/ made read-only as Dropbox answers or in mid-body, after.
 \ The root and exclusions against the fake Dropbox, Rust's tests of the
 \ same names:
 \ - replaced_local_root_never_replays_pending_deletion
@@ -545,6 +555,7 @@ require src/lib/fs-mutate.f
 require src/lib/fd.f
 require src/lib/vector.f
 require src/lib/adt/option.f
+require src/lib/adt/result.f
 require src/lib/fs-anchored.f
 require src/lib/inotify.f
 require src/lib/fs-list.f
@@ -10029,6 +10040,210 @@ variable SWAPS
    ar AN-UNREADABLE-FILE-IN-A-DELETED-FILES-PLACE-KEEPS-ITS-NAME
    ar A-FOLDER-THAT-CANNOT-GO-BACK-ENDS-THE-PASS ;
 
+\ ---- conflict copies the system refuses ----------------------------
+
+: HELD-EDIT$ ( -- str ) s" edited here while Dropbox's edit was held" ;
+
+\ ro/ in the baseline, and quiet.txt, new here. Dropbox's edit of
+\ ro/f.txt, whose baseline is kept, is on the first page and quiet.txt's
+\ upload on the second; the status can be rendered.
+: EDITED-IN-RO ( ^run MODEL:remote -- )
+   {: x kept :}
+   x RUN-ARENA @ {: ar :}
+   s" rev-edit" EDIT-BODY$ s" copy-listed" ar LISTED-IN-RO
+   s" quiet.txt" s" 01701" SIBLING$ s" copy-again" ar LISTED-ALONE
+   x s" ro" MKDIR-IN  x s" ro" SEED-DIRECTORY-BASELINE
+   x s" ro/f.txt" kept SEED-BASELINE
+   x s" quiet.txt" SIBLING$ WRITE-IN
+   x RUN-JOURNAL @ s" dbid:account" s" namespace" s" "
+   JOURNAL-DROPBOX--BINDING:MAKE ar JOURNAL:BIND-DROPBOX-ROOT BOUND-ANY ;
+
+: RO-COPY ( ^run LOCAL:conflict-side str -- str )
+   {: x side b:str :}
+   x s" ro/f.txt" side b COPY-IN-ROOT ;
+
+: ONE-HELD ( report -- )
+   {: rep :}
+   rep BLOCKED-IN 1 T=  rep COPY-CONFLICTS 0 T= ;
+
+\ A pass while ro/ is read-only holds one path, records no conflict and
+\ logs lines lines.
+: COPY-HELD-IN-RO ( str ^run str n -- )
+   {: d:str x rec:str lines:n :}
+   d [: x rec RO-PASSED COMPLETE ONE-HELD ;] x RUN-ARENA @ LOGGED
+   10 STR:COUNT-CHAR lines T=
+   x CONFLICTS-OF VEC:COUNT 0 T= ;
+
+\ The path's block, its plan's or its new conflict's, is what the status
+\ names, and its baseline is kept.
+: COPY-SHOWN ( str ^run MODEL:remote -- )
+   {: d:str x kept :}
+   x s" ro/f.txt" kept BASELINE-AT
+   d x STATUS$ s\" Omabox status:\n" s" ro/f.txt" x RUN-ARENA @ LONG-LINE
+   T$= ;
+
+\ A pass over ro/, writable again, records the conflict, Dropbox's copy
+\ placed; no block is left and nothing was deleted on Dropbox.
+: COPY-RECOVERED ( ^run str -- )
+   {: x rec:str :}
+   x rec PASSED COMPLETE {: rep :}
+   rep COPY-CONFLICTS 1 T=  rep BLOCKED-IN 0 T=
+   x CONFLICTS-OF VEC:COUNT 1 T=
+   x BLOCKED-OF VEC:COUNT 0 T=  x PENDING-OF VEC:COUNT 0 T=
+   x BLOCKS-OF VEC:COUNT 0 T=
+   x LOCAL-CONFLICT--SIDE:REMOTE EDIT-BODY$ RO-COPY EDIT-BODY$ HOLDS-BYTES
+   DELETE$ TEST-DROPBOX:CALLS 0 T= ;
+
+\ COPY-RECOVERED once the plan's block is due, b kept at ro/f.txt and in
+\ its copy.
+: BOTH-RECOVERED ( ^run str str -- )
+   {: x rec:str b:str :}
+   x BLOCKS-DUE
+   x rec COPY-RECOVERED
+   x s" ro/f.txt" IN-ROOT b HOLDS-BYTES
+   x LOCAL-CONFLICT--SIDE:LOCAL b RO-COPY b HOLDS-BYTES ;
+
+: A-REFUSED-CONFLICT-COPY-BLOCKS-ONLY-ITS-PATH ( ^ARENA:arena -- )
+   {: ar :}
+   s" a refused conflict copy blocks only its path" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   RO-BYTES$ s" rev-kept" ar REMOTE-FILE {: kept :}
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x kept EDITED-IN-RO
+   s" copy-due" ar EMPTY-PAGE
+   s" later.txt" s" 01702" SIBLING-EDIT$ s" copy-open" ar LISTED-ALONE
+   x s" ro/f.txt" RO-BYTES$ WRITE-IN
+   d [: x rec RO-PASSED COMPLETE ERRORS-IN 1 T= ;] ar LOGGED drop
+   x 1 HELD-REFUSED
+   \ The file edited in place, its copy waits out the download's block.
+   x s" ro/f.txt" HELD-EDIT$ WRITE-IN
+   d x rec 0 COPY-HELD-IN-RO
+   x s" later.txt" SIBLING-EDIT$ WRITE-IN
+   x BLOCKS-DUE
+   d x rec 1 COPY-HELD-IN-RO
+   x 1 HELD-REFUSED
+   x s" later.txt" SIBLING-EDIT$ s" 01702" ar REMOTE-FILE BASELINE-AT
+   x s" ro" IN-ROOT s" f.txt" NAMES-ARE
+   x s" ro/f.txt" IN-ROOT HELD-EDIT$ HOLDS-BYTES
+   d x kept COPY-SHOWN
+   DOWNLOAD$ TEST-DROPBOX:CALLS 0 T=
+   x rec HELD-EDIT$ BOTH-RECOVERED
+   d x STEP-GONE ;
+
+\ The run's one conflict block is ro/f.txt's, as refused, and no plan is
+\ blocked; ro/ is empty and Dropbox was asked for got downloads.
+: DROPBOX-COPY-HELD ( ^run n -- )
+   {: x got:n :}
+   x BLOCKS-OF {: v :}
+   v VEC:COUNT 1 T=
+   v VEC:COUNT 1 <> if exit then
+   v 0 VEC:AT @ JOURNAL-CONFLICT--BLOCK:UNMAKE {: path why at:n :}
+   path MODEL:PATH>STR s" ro/f.txt" T$=
+   SB-RESET why REASON+ SB$ s" local-rejected" T$=
+   at epoch-seconds > TTRUE
+   x 0 HELD-REFUSED
+   x s" ro" IN-ROOT s" " NAMES-ARE
+   DOWNLOAD$ TEST-DROPBOX:CALLS got T= ;
+
+\ ro/f.txt's conflict block due now.
+: RO-BLOCK-DUE ( ^run -- )
+   {: x :}
+   x RUN-JOURNAL @ s" ro/f.txt" MODEL:>PATH MODEL-BLOCKAGE:LOCAL-REJECTED 0
+   x RUN-ARENA @ JOURNAL:BLOCK-NEW-CONFLICT ;
+
+\ How long, in ms, the status file may take to show the paused download:
+\ less than the fake's own wait for RESUME-BODY.
+4000 constant SHOWN-MS
+
+TASK:MIN-STACK TASK:TASK DENIER
+TYPED-VARIABLE STATUS-AT str
+READ-CAP BUFFER: STATUS-BUF
+
+\ Whether the status file shows ro/f.txt's download.
+: FETCH-SHOWN? ( -- bool )
+   STATUS-AT @ STATUS-BUF READ-CAP FS:READ-ALL {: u:n :}
+   STATUS-BUF u >str
+   S\" \qdirection\q:\qdownload\q,\qpath\q:\qro/f.txt\q" STR:CONTAINS? ;
+
+\ Whether it did before SHOWN-MS passed.
+: SHOWN-IN-TIME? ( -- bool )
+   TIME:MONO-NS SHOWN-MS 1000000 * + {: end:n :}
+   begin
+      FETCH-SHOWN? if true exit then
+      TIME:MONO-NS end <
+   while TASK:PAUSE repeat
+   false ;
+
+\ DENIER's body: the paused download, once shown, goes on in a folder made
+\ read-only; answers 1, or 0 when it was not shown.
+: DENY-SHOWN ( -- )
+   SHOWN-IN-TIME? {: shown:bool :}
+   shown if DENY-WRITES then TEST-DROPBOX:RESUME-BODY
+   shown if 1 else 0 then TASK:RETURN ;
+
+: DENIER-ENDED ( -- )
+   DENIER TASK:JOIN MATCH result
+      ok OF 1 T= ENDOF
+      err OF throw ENDOF
+   ;MATCH ;
+
+\ A pass that holds one path, DENYING made read-only while its download's
+\ body arrives, then writable again.
+: DENIED-IN-BODY ( ^run str -- )
+   {: x rec:str :}
+   TEST-DROPBOX:PAUSE-BODY
+   ['] DENY-SHOWN DENIER TASK:ACTIVATE
+   [: [: x rec PASSED COMPLETE ONE-HELD ;] [: DENIER-ENDED ;] finally ;]
+   [: DENYING @ FS:MODE-PRIVATE-DIR FS:CHMOD-MODE ;] finally ;
+
+\ ro/f.txt, deleted here and edited on Dropbox, has Dropbox's copy alone.
+: A-REFUSED-DROPBOX-COPY-BLOCKS-ONLY-ITS-PATH ( ^ARENA:arena -- )
+   {: ar :}
+   s" a refused Dropbox copy blocks only its path" T-LABEL
+   LOCAL:EUID 0= if exit then
+   TEST-DROPBOX:RESET
+   RO-BYTES$ s" rev-kept" ar REMOTE-FILE {: kept :}
+   ar STEP-RUN {: d:str x :}
+   d x PASS-READY {: rec:str :}
+   x kept EDITED-IN-RO
+   s" copy-due" ar EMPTY-PAGE
+   s" later.txt" s" 01702" SIBLING-EDIT$ s" copy-open" ar LISTED-ALONE
+   s" copy-closed" ar EMPTY-PAGE
+   \ Refused before the download is asked for.
+   d x rec 2 COPY-HELD-IN-RO
+   x 0 DROPBOX-COPY-HELD
+   x s" quiet.txt" SIBLING$ s" 01701" ar REMOTE-FILE BASELINE-AT
+   d x kept COPY-SHOWN
+   d x rec 0 COPY-HELD-IN-RO
+   \ Due, and refused as the downloaded bytes are staged.
+   x RO-BLOCK-DUE
+   x s" later.txt" SIBLING-EDIT$ WRITE-IN
+   x s" ro" IN-ROOT DENYING !
+   [: DENY-WRITES ;] TEST-DROPBOX:DURING-DOWNLOAD!
+   [: x rec PASSED COMPLETE ONE-HELD ;]
+   [: DENYING @ FS:MODE-PRIVATE-DIR FS:CHMOD-MODE ;] finally
+   x 1 DROPBOX-COPY-HELD
+   x s" later.txt" SIBLING-EDIT$ s" 01702" ar REMOTE-FILE BASELINE-AT
+   d x kept COPY-SHOWN
+   \ Due, and refused as the bytes are placed, ro/ denied in mid-body.
+   x RO-BLOCK-DUE
+   d s" omabox/status.json" ar TEST-CLIENT:INSIDE STATUS-AT !
+   x rec DENIED-IN-BODY
+   x 2 DROPBOX-COPY-HELD
+   d x kept COPY-SHOWN
+   x RO-BLOCK-DUE
+   x rec COPY-RECOVERED
+   x s" ro/f.txt" IN-ROOT FS:EXISTS? TFALSE
+   DOWNLOAD$ TEST-DROPBOX:CALLS 3 T=
+   d x STEP-GONE ;
+
+: REFUSED-COPIES-CASES ( ^ARENA:arena -- )
+   {: ar :}
+   ar A-REFUSED-CONFLICT-COPY-BLOCKS-ONLY-ITS-PATH
+   ar A-REFUSED-DROPBOX-COPY-BLOCKS-ONLY-ITS-PATH ;
+
 \ ---- the root and exclusions against the fake Dropbox ---------------
 
 : UNROOTED-PASS? ( outcome -- bool )
@@ -10594,7 +10809,8 @@ TYPED-VARIABLE STAND-IN-UPLOAD str
       ar EDITS-AND-DIRECTORIES-CASES ar CASE-COLLISION-PASS-CASES
       ar DIRECTORY-COLLISION-CASES ar DIRECTORY-DELETION-CASES
       ar BUSY-FILE-CASES ar REFUSED-DOWNLOADS-CASES
-      ar MOVED-ASIDE-CASES ar ROOT-AND-EXCLUSIONS-CASES ;]
+      ar MOVED-ASIDE-CASES ar REFUSED-COPIES-CASES
+      ar ROOT-AND-EXCLUSIONS-CASES ;]
    [: TEST-CLIENT:MAIN @ DROPBOX:CLOSE ;]
    finally ;
 

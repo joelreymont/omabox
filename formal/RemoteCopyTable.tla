@@ -7,11 +7,13 @@ Lines == {
     <<"own", "held", "stage-held">>,
     <<"own", "changed", "taken">>,
     <<"own", "occupied", "taken">>,
+    <<"own", "refused", "refused">>,
     <<"reusing", "placed", "ready">>,
     <<"reusing", "missing", "fetching">>,
     <<"reusing", "held", "fetching">>,
     <<"reusing", "changed", "taken">>,
     <<"reusing", "occupied", "taken">>,
+    <<"reusing", "refused", "refused">>,
     <<"fetching", "staged", "installing">>,
     <<"fetching", "mismatch", "unverified">>,
     <<"fetching", "held", "stage-held">>,
@@ -21,6 +23,7 @@ Lines == {
     <<"installing", "missing", "lost">>,
     <<"installing", "held", "stage-held">>,
     <<"installing", "changed", "taken">>,
-    <<"installing", "occupied", "taken">>
+    <<"installing", "occupied", "taken">>,
+    <<"installing", "refused", "refused">>
 }
 ====

@@ -15,9 +15,10 @@
 \   written.
 \ - MATERIALIZE-LOCAL-CONFLICT-AT, given a staged upload in a fresh sync
 \   root, answers blocked conflict-copy-occupied for a directory at the
-\   copy's name, logging nothing, or an unreadable file there, and ready
-\   beside a directory elsewhere, and passes up LOCAL's E-IO when the
-\   copy's parent denies writes.
+\   copy's name, logging nothing, or an unreadable file there, ready
+\   beside a directory elsewhere, and blocked local-rejected when the
+\   copy's parent denies writes; it passes up LOCAL's E-IO, its errno kept,
+\   when the root itself does.
 \ - CLASSIFY over every pair of expectation and remote state, against
 \   Rust's MutationExpectation::classify.
 \ - REJECTION over every DROPBOX error: a path's rejection, or E-DROPBOX
@@ -832,7 +833,7 @@ $140 constant MODE-NO-WRITE
       local-object-in-way OF s" other" ENDOF
       remote-object OF s" other" ENDOF
       conflict-copy-occupied OF s" conflict-copy-occupied" ENDOF
-      local-rejected OF s" other" ENDOF
+      local-rejected OF s" local-rejected" ENDOF
    ;MATCH ;
 
 \ The outcome's variant, and a blocked one's reason, else empty.
@@ -881,11 +882,17 @@ $140 constant MODE-NO-WRITE
    r s" notes.txt" up ar LOCAL-COPY$ s" " T$= s" ready" T$=
    d GONE ;
 
-\ The copy below dir, which denies writes; LOCAL's E-IO passes up.
+\ The copy below dir, which denies writes, is blocked as refused.
+: REFUSED-COPY ( str ^LOCAL:staged-upload ^ARENA:arena -- )
+   {: r:str up ar :}
+   r s" dir/notes.txt" up ar LOCAL-COPY$
+   s" local-rejected" T$= s" blocked" T$= ;
+
+\ The copy in the root, which denies writes; LOCAL's E-IO passes up.
 : DENIED-COPY ( str ^LOCAL:staged-upload ^ARENA:arena -- )
    {: r:str up ar :}
    r OPEN-ROOT {: root:fd :}
-   [: root r s" dir/notes.txt" TEST-CLIENT:DISPLAY up ar
+   [: root r s" notes.txt" TEST-CLIENT:DISPLAY up ar
       REPLAY:MATERIALIZE-LOCAL-CONFLICT-AT drop ;] LOCAL:E-IO TTHROWSQ
    FS:ERRNO FS:EACCES T=
    root FS:CLOSE-DIR ;
@@ -899,8 +906,11 @@ $140 constant MODE-NO-WRITE
    dir FS:MAKE-DIR
    r s s" dir/notes.txt" ar STAGED {: up :}
    dir MODE-NO-WRITE FS:CHMOD-MODE
-   [: r up ar DENIED-COPY ;]
+   [: r up ar REFUSED-COPY ;]
    [: dir FS:MODE-PRIVATE-DIR FS:CHMOD-MODE ;] finally
+   r MODE-NO-WRITE FS:CHMOD-MODE
+   [: r up ar DENIED-COPY ;]
+   [: r FS:MODE-PRIVATE-DIR FS:CHMOD-MODE ;] finally
    d GONE ;
 
 

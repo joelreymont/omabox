@@ -78,6 +78,18 @@ PlacedHeld(from) ==
 Changed(from) == name = "Other" /\ Moves(from, "taken")
 Occupied(from) == name = "Dir" /\ Moves(from, "taken")
 
+\* The system refuses the install at from, by permission, an attribute or a
+\* mount, at any of its steps: whatever is at the names when the folder cannot
+\* be searched, else before the stage is looked for, at its rename, or before
+\* or after the remote's bytes at the copy's name are released. Nothing is
+\* downloaded or lost. A refusal while the bytes are fetched is
+\* FetchFailed("refused").
+Refused(from) ==
+    /\ run = from
+    /\ name' \in IF name = "Marked" THEN {"Marked", "Want"} ELSE {name}
+    /\ run' = "refused"
+    /\ UNCHANGED <<own, plan, downloads, recorded, listed, live>>
+
 \* The copy's own verified stage renamed to its absent name, still marked;
 \* the install's Placed ends the line, unless the pass ends first.
 RenameOwn(from) ==
@@ -105,9 +117,11 @@ PlanMissing == name = "Absent" /\ plan = "None" /\ Moves("reusing", "fetching")
 PlanHeld == name = "Absent" /\ plan = "Other" /\ Moves("reusing", "fetching")
 
 \* The download into the copy's own stage: one already verified there is
-\* kept without a request; else Dropbox's bytes verify, do not, or Dropbox
-\* refuses them for the path. Every way out records the copy's own stage
-\* first, as FETCH-COPY does on entry, before its catch.
+\* kept without a request; else Dropbox's bytes verify, do not, or are
+\* refused for the path: by Dropbox, or by the system, which may refuse
+\* before the request, where the count is one too high. Every way out
+\* records the copy's own stage first, as FETCH-COPY does on entry, before
+\* its catch.
 Fetches(to) ==
     /\ run = "fetching"
     /\ run' = to
@@ -191,14 +205,16 @@ UserStages ==
 \* them.
 Run ==
     \/ Placed("own") \/ PlacedHeld("own") \/ OwnMissing("own", "reusing")
-    \/ OwnHeld("own") \/ Changed("own") \/ Occupied("own")
+    \/ OwnHeld("own") \/ Changed("own") \/ Occupied("own") \/ Refused("own")
     \/ Placed("reusing") \/ PlacedHeld("reusing") \/ PlanMissing
     \/ PlanHeld \/ Changed("reusing") \/ Occupied("reusing")
+    \/ Refused("reusing")
     \/ FetchKept \/ FetchStaged \/ FetchFailed("unverified")
     \/ FetchFailed("refused") \/ FetchHeld \/ FetchOccupied
     \/ Placed("installing") \/ PlacedHeld("installing")
     \/ OwnMissing("installing", "lost") \/ OwnHeld("installing")
     \/ Changed("installing") \/ Occupied("installing")
+    \/ Refused("installing")
 
 \* The renames within a line, before its Placed.
 Renames == RenameOwn("own") \/ RenamePlan \/ RenameOwn("installing")

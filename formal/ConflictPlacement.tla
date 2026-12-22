@@ -3,11 +3,11 @@
 \* sweep STALE-BLOCKS runs once planning left no path out. The conflict may be
 \* recorded already, and its path may hold a block whose retry time has
 \* come (due) or not (early). Placing the copies may record them (placed),
-\* find a copy name or stage place taken, find any other blockage
-\* (refused), find the source changed (changed) or the root gone
-\* (unrooted). Waiting is the key on the pass's waiting vector, which the
-\* sweep reads. A pass whose planning leaves a path out, or finds the root
-\* changed, never sweeps.
+\* find a copy name or stage place taken or refused by the system (taken),
+\* find any other blockage (refused), find the source changed (changed) or
+\* the root gone (unrooted). Waiting is the key on the pass's waiting
+\* vector, which the sweep reads. A pass whose planning leaves a path out,
+\* or finds the root changed, never sweeps.
 
 Starts == {"recorded", "early", "open"}
 Ends == {"placed", "taken", "refused", "changed", "unrooted"}

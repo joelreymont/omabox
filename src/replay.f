@@ -1006,6 +1006,8 @@ private
 
 : COPY-OCCUPIED ( -- copy-outcome )
    MODEL-BLOCKAGE:CONFLICT-COPY-OCCUPIED REPLAY-COPY--OUTCOME:BLOCKED ;
+: COPY-REFUSED ( -- copy-outcome )
+   MODEL-BLOCKAGE:LOCAL-REJECTED REPLAY-COPY--OUTCOME:BLOCKED ;
 : DROP-COPY ( copy-outcome -- ) drop ;
 
 : >COPY-OUTCOME ( LOCAL:conflict-outcome -- copy-outcome )
@@ -1041,7 +1043,8 @@ private
    up LOCAL:UPLOAD-CONTENT [: f -rot LOCAL:FD-READ ;] ar
    LOCAL:MATERIALIZE-CONFLICT-AT ;
 
-\ An occupied copy name blocks the copy; another failure passes up.
+\ An occupied copy name blocks the copy, and so does the system refusing
+\ it for its path; another failure passes up.
 : COPY-IN
    ( fd str MODEL:path ^LOCAL:staged-upload fd ^ARENA:arena
      -- copy-outcome )
@@ -1052,6 +1055,7 @@ private
       ['] OCCUPIED? LOCAL:WITH-CONVERTS ;] catch {: code:n :}
    code 0= if exit then
    drop code FS:ERRNO OCCUPIED? if COPY-OCCUPIED exit then
+   root code FS:ERRNO REFUSED? if COPY-REFUSED exit then
    code throw ;
 
 public
@@ -1700,11 +1704,14 @@ ARENA BRIDGES bridge
    p room f DROPBOX:READ-BODY {: k:n :}
    x k TALLIED k ;
 
-\ Rust's drop of a ProgressReader, once a progress went out.
+\ Rust's drop of a ProgressReader, once a progress went out; FS:ERRNO is
+\ kept, as a failed fetch ends here too.
 : FETCH-FINISHED ( ^bridge -- )
    {: x :}
    x BRIDGE-SHOWN @ 0= if exit then
-   x FETCH-SAMPLE STATUS-EVENT:FINISHED x FETCH-STATUS STATUS:TRANSFER ;
+   FS:ERRNO {: e:n :}
+   x FETCH-SAMPLE STATUS-EVENT:FINISHED x FETCH-STATUS STATUS:TRANSFER
+   e FS:CAUSE! ;
 
 
 \ ---- the body
@@ -2010,8 +2017,8 @@ private
 \ path, whose verified stage it may take; journal: where the copy's own
 \ stage is recorded; writable: t ends writable, not read-only; held: the
 \ codes that say t's own name is held, an answer, not a failure; reason:
-\ why Dropbox refused the download; answer: the copy's outcome once the
-\ machine ends.
+\ why Dropbox refused the download, or that the system refused the copy
+\ here; answer: the copy's outcome once the machine ends.
 STRUCTURE copying DERIVE addr
    FIELD journal JOURNAL:journal
    FIELD link ^link
@@ -2034,11 +2041,12 @@ ENUM copy-state
    ready taken stage-held unverified refused lost ;ENUM
 \ What installing a verified stage at the copy's name came to: placed,
 \ no stage to install, other bytes at the stage's name, other bytes at
-\ the copy's name, or an entry there Omabox cannot replace.
-ENUM copy-input placed missing held changed occupied ;ENUM
+\ the copy's name, an entry there Omabox cannot replace, or the system
+\ refusing the copy for its path.
+ENUM copy-input placed missing held changed occupied refused ;ENUM
 \ What staging the download came to: staged, bytes that did not verify,
-\ other bytes at the stage's name, Dropbox refusing it for its path, or
-\ an entry at the copy's name Omabox cannot replace.
+\ other bytes at the stage's name, Dropbox or the system refusing it for
+\ its path, or an entry at the copy's name Omabox cannot replace.
 ENUM fetch-input staged mismatch held refused occupied ;ENUM
 
 : NEW-COPYING
@@ -2059,6 +2067,13 @@ ENUM fetch-input staged mismatch held refused occupied ;ENUM
 : HELD-AT? ( n ^copying -- bool )
    {: code:n x :}
    code FS:ERRNO x COPYING-HELD @ execute ;
+
+\ Whether the system refused the copy for its path when code was thrown,
+\ local-rejected then its reason.
+: COPY-DENIED? ( n ^copying -- bool )
+   {: code:n x :}
+   x COPYING-ROOT @ code FS:ERRNO REFUSED? 0= if false exit then
+   MODEL-BLOCKAGE:LOCAL-REJECTED x COPYING-REASON ! true ;
 
 : DROP-INSTALLED-COPY ( LOCAL:install-outcome -- ) drop ;
 
@@ -2084,6 +2099,7 @@ ENUM fetch-input staged mismatch held refused occupied ;ENUM
    [: DROP-INSTALLED-COPY x src INSTALL-FROM ;] catch {: code:n :}
    code 0= if INSTALL-INPUT exit then
    drop code x HELD-AT? if construct copy-input occupied exit then
+   code x COPY-DENIED? if construct copy-input refused exit then
    code throw ;
 
 \ The verified stage staged for the copy's own name, installed.
@@ -2115,10 +2131,12 @@ ENUM fetch-input staged mismatch held refused occupied ;ENUM
    ;MATCH ;
 
 \ A failed download: a code that says t's name is held is occupied; one
-\ DOWNLOAD-BLOCKAGE classifies is refused; any other passes up.
+\ of the system's refusals, or one DOWNLOAD-BLOCKAGE classifies, is
+\ refused; any other passes up. No code is both of the last two.
 : FETCH-FAILED ( n ^copying -- fetch-input )
    {: code:n x :}
    code x HELD-AT? if construct fetch-input occupied exit then
+   code x COPY-DENIED? if construct fetch-input refused exit then
    code x COPYING-LINK @ DOWNLOAD-BLOCKAGE MATCH option
       none OF code throw ENDOF
       some OF x COPYING-REASON ! construct fetch-input refused ENDOF
@@ -2156,7 +2174,8 @@ ENUM fetch-input staged mismatch held refused occupied ;ENUM
 \ for the copy's own name is installed; else the one the path's download
 \ left beside it, by a rename in their directory; else the bytes are
 \ downloaded into the copy's own stage and installed. An entry at the
-\ copy's name is never replaced.
+\ copy's name is never replaced. The system may refuse the copy its
+\ folder at any of them.
 FSM:DEFINE REMOTE-COPY ( ^copying ) copy-state copy-input
    IN own  OWN
       placed    -  >ready
@@ -2164,12 +2183,14 @@ FSM:DEFINE REMOTE-COPY ( ^copying ) copy-state copy-input
       held      -  >stage-held
       changed   -  >taken
       occupied  -  >taken
+      refused   -  >refused
    IN reusing  REUSE
       placed    -  >ready
       missing   -  >fetching
       held      -  >fetching
       changed   -  >taken
       occupied  -  >taken
+      refused   -  >refused
    IN fetching  FETCH-COPY ( fetch-input )
       staged    -  >installing
       mismatch  -  >unverified
@@ -2182,6 +2203,7 @@ FSM:DEFINE REMOTE-COPY ( ^copying ) copy-state copy-input
       held      -  >stage-held
       changed   -  >taken
       occupied  -  >taken
+      refused   -  >refused
    FINAL ready       ANSWER-READY
    FINAL taken       ANSWER-TAKEN
    FINAL stage-held  ANSWER-STAGE-HELD
@@ -2202,7 +2224,8 @@ public
 
 \ Rust's materialize_remote_copy_at: the remote's bytes at t, shown as
 \ path, or path's verified stage beside t, renamed; writable, never over
-\ a file; blocked by any failure DOWNLOAD-BLOCKAGE classifies.
+\ a file; blocked by any failure DOWNLOAD-BLOCKAGE classifies, or by the
+\ system refusing it for its path.
 : MATERIALIZE-REMOTE-COPY-AT
    ( JOURNAL:journal ^link fd str MODEL:path MODEL:path MODEL:remote
      ^ARENA:arena -- exact-copy-outcome )
@@ -2210,7 +2233,8 @@ public
    j k root r t path rem true ['] NEVER-HELD ar NEW-COPYING COPY-RUN ;
 
 \ Rust's materialize_remote_conflict_at, below the open root at path r,
-\ read-only; an occupied name or a blocked download blocks it.
+\ read-only; an occupied name, a blocked download or the system refusing
+\ it for its path blocks it.
 : MATERIALIZE-REMOTE-CONFLICT-AT
    ( JOURNAL:journal ^link fd str MODEL:path MODEL:remote ^ARENA:arena
      -- copy-outcome )

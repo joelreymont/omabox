@@ -2353,8 +2353,8 @@ ENUM prepared-collision
 : SOME-COLLISION ( prepared-collision -- option<prepared-collision> )
    OPTION:SOME ;
 
-\ The collision at path held for this pass, its copy's download
-\ blocked b, logged once.
+\ The collision at path held for this pass, its copy blocked b, logged
+\ once.
 : COPY-BLOCKED
    ( MODEL:blockage MODEL:path -- option<prepared-collision> )
    {: b path :}
@@ -3559,7 +3559,9 @@ ENUM live-step held superseded fresh root-changed ;ENUM
 : STATUS-OF ( JOURNAL:plan-record -- JOURNAL:plan-status )
    JOURNAL-PLAN--RECORD:UNMAKE {: id p ops s :} s ;
 
-: PLACE-TAKEN? ( MODEL:blockage -- bool )
+\ Whether the blockage leaves a conflict's copy no place until its retry
+\ time: its name or its stage's is taken, or the system refuses it there.
+: NO-PLACE? ( MODEL:blockage -- bool )
    MATCH MODEL:blockage
       unsupported-file-size OF false ENDOF
       remote-rejected OF drop false ENDOF
@@ -3569,15 +3571,16 @@ ENUM live-step held superseded fresh root-changed ;ENUM
       local-object-in-way OF false ENDOF
       remote-object OF false ENDOF
       conflict-copy-occupied OF true ENDOF
-      local-rejected OF false ENDOF
+      local-rejected OF true ENDOF
    ;MATCH ;
 
-\ A plan blocked on a taken copy or stage place before its retry time.
+\ A plan blocked, before its retry time, for want of a copy's place, or by
+\ a download or delete the system refused, whose conflict waits as long.
 : COPY-WAITS? ( JOURNAL:plan-record n -- bool )
    {: plan now:n :}
    plan STATUS-OF MATCH JOURNAL:plan-status
       pending OF false ENDOF
-      blocked OF {: why at:n :} why PLACE-TAKEN? at now > and ENDOF
+      blocked OF {: why at:n :} why NO-PLACE? at now > and ENDOF
       completed OF false ENDOF
    ;MATCH ;
 
@@ -3793,12 +3796,12 @@ ENUM placement-copies placed taken refused changed unrooted ;ENUM
    pl k EARLY? if construct placement-start early exit then
    construct placement-start open ;
 
-\ A taken copy name or stage place waits for its retry time; any other
+\ A copy without a place waits for its retry time, as taken; any other
 \ blockage is refused.
 : PLACE-BLOCKED ( MODEL:blockage ^placement -- placement-copies )
    {: why x :}
    why x PLACEMENT-REASON !
-   why PLACE-TAKEN? if construct placement-copies taken exit then
+   why NO-PLACE? if construct placement-copies taken exit then
    construct placement-copies refused ;
 
 : COPIES-OF
