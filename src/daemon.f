@@ -992,6 +992,13 @@ FUNCTION: MALLOC-TRIM malloc_trim ( n -- i32 )
    d RETRY? if STATUS-PHASE:BACKOFF x PHASE! then
    ms x SLEEP ;
 
+\ WAITED after a failed pass; one that completed an operation starts the
+\ wait over.
+: PASS-WAITED ( ^run -- )
+   {: x :}
+   x STATUS@ STATUS:RETRYING? 0= if x RUN-SCHEDULE RESET then
+   x WAITED ;
+
 : STOP ( ^run -- )
    {: x :}
    x TEXT@ x STATUS@ STATUS:STOPPED
@@ -1037,7 +1044,7 @@ FSM:DEFINE DAEMON-RUN ( ^run ) daemon-state step-event
       clean    CLEANED        >polling
       dirty    DIRTIED        >polling
       fresh    REOBSERVE      >syncing
-      retry    WAITED         >syncing
+      retry    PASS-WAITED    >syncing
       stop     -              >stopped
    IN polling  POLL
       ok       CYCLED         >syncing

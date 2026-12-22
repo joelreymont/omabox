@@ -10,9 +10,9 @@
 \ status.json or at the temporary's name, a restart over loosened modes,
 \ the transfer path's display rules, NEW's refusals, a runtime
 \ directory reached through a link and a detached status, which logs
-\ nothing. Each case removes its directory; the log lines of the failed
-\ replace, of the refusals and of the detached status are captured in
-\ TMPDIR, checked and removed.
+\ nothing; and RETRYING? of both kinds of status. Each case removes its
+\ directory; the log lines of the failed replace, of the refusals and of
+\ the detached status are captured in TMPDIR, checked and removed.
 \ Run from the repository root: hb --load src/status-test.f </dev/null
 require src/lib/arena.f
 require src/lib/string.f
@@ -444,6 +444,36 @@ $1A4 constant LOOSE-FILE
    log GONE ;
 
 
+\ ---- whether a failure is still retried --------------------------
+
+: RETRIED-UNTIL-COMPLETED ( ^status -- )
+   {: s :}
+   s RETRYING? TFALSE
+   s" Dropbox could not be reached." s ERROR
+   construct phase syncing s PHASE
+   s RETRYING? TTRUE
+   s COMPLETED
+   s RETRYING? TFALSE
+   s SYNC-ERROR
+   s RETRYING? TFALSE
+   s" Dropbox could not be reached." s ERROR
+   s RETRYING? TTRUE
+   s COMPLETED
+   s RETRYING? TFALSE
+   s" Omabox setup is required." s STOPPED
+   s RETRYING? TFALSE ;
+
+
+: A-FAILURE-IS-RETRIED-UNTIL-WORK-COMPLETES ( ^ARENA:arena -- )
+   {: ar :}
+   s" a failure is retried until work completes" T-LABEL
+   ar RUNTIME {: rt:str :}
+   rt ar NEW RETRIED-UNTIL-COMPLETED
+   rt GONE
+   s" a detached status's failure is retried until work completes" T-LABEL
+   ar DETACHED RETRIED-UNTIL-COMPLETED ;
+
+
 \ ---- the heartbeat -----------------------------------------------
 
 : BEATS ( ^status n -- )
@@ -488,6 +518,7 @@ $1A4 constant LOOSE-FILE
    ar NEW-REFUSES-A-RELATIVE-OR-MISSING-RUNTIME
    ar RUNTIME-THROUGH-A-LINK-PUBLISHES-INTO-ITS-TARGET
    ar DETACHED-STATUS-PUBLISHES-NOTHING-AND-RUNS-NO-HEARTBEAT
+   ar A-FAILURE-IS-RETRIED-UNTIL-WORK-COMPLETES
    ar HEARTBEAT-REWRITES-AND-STOPS ;
 
 

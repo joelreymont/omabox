@@ -16,8 +16,9 @@
 \ LOCK guards every snapshot, which the sync task and BEAT share.
 \ The heartbeat is one task per process, BEAT, which refreshes
 \ updated_at every 20 s from HEARTBEAT-START to HEARTBEAT-STOP.
-\ A status DETACHED makes has no file: no change publishes, and its
-\ heartbeat neither starts nor stops a task.
+\ A status DETACHED makes has no file: it keeps its phase and fault and
+\ no transfer, no change publishes, and its heartbeat neither starts nor
+\ stops a task.
 \ STORAGE CLASS. CALLER-OWNED: NEW and DETACHED lay the status in the
 \ caller's arena, NEW its paths and buffers too, whose release disposes
 \ them and closes the directory's descriptor, so HEARTBEAT-STOP precedes
@@ -324,6 +325,16 @@ variable BEAT-LIVE              \ main thread's: BEAT is activated
    ;MATCH ;
 
 
+\ Whether the fault is a retried failure.
+: RETRIED? ( ^status -- bool )
+   STATUS-FAULT @ MATCH fault
+      retrying OF 2drop true ENDOF
+      none OF false ENDOF
+      unsynced OF false ENDOF
+      stopped OF drop false ENDOF
+   ;MATCH ;
+
+
 \ Whether files stay unsynced under the fault.
 : DIRTY? ( ^status -- bool )
    STATUS-FAULT @ MATCH fault
@@ -562,7 +573,7 @@ variable BEAT-LIVE              \ main thread's: BEAT is activated
 
 : CHANGED ( ^status [ ^status -- bool ] -- )
    {: s change :}
-   s change execute if s REPUBLISHED then ;
+   s change execute s STATUS-DETACHED @ 0= and if s REPUBLISHED then ;
 
 
 : LOCKED ( ^status [ ^status -- ] -- )
@@ -573,7 +584,6 @@ variable BEAT-LIVE              \ main thread's: BEAT is activated
 
 : UPDATE ( ^status [ ^status -- bool ] -- )
    {: s change :}
-   s STATUS-DETACHED @ if exit then
    s [: change CHANGED ;] LOCKED ;
 
 
@@ -652,14 +662,24 @@ public
    [: RECOVERED ;] UPDATE ;
 
 
+\ Whether the last failure is still being retried: no operation has
+\ completed and no pass has ended since.
+: RETRYING? ( ^status -- bool )
+   {: s :}
+   LOCK TASK:GET
+   [: s RETRIED? ;] [: LOCK TASK:RELEASE ;] finally ;
+
+
 \ A path failed to sync; the transfer stays.
 : SYNC-ERROR ( ^status -- )
    [: SYNC-FAILED ;] UPDATE ;
 
 
-\ What a blocking upload or download reports.
+\ What a blocking upload or download reports; a detached status has no
+\ buffer for its path.
 : TRANSFER ( event ^status -- )
    {: e s :}
+   s STATUS-DETACHED @ if exit then
    e MATCH event
       progress OF {: t :} s [: t PROGRESSED ;] UPDATE ENDOF
       finished OF {: t :} s [: t ENDED ;] UPDATE ENDOF

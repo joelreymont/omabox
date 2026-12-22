@@ -36,6 +36,8 @@
 \ - syncing_backs_off_and_stops_on_a_refused_refresh, Rust having none:
 \   DAEMON-RUN from a pass that rests through a backed-off poll, waiting
 \   again once the backoff ends, to the stop
+\ - a_failed_pass_that_completed_an_operation_starts_the_wait_over, Rust
+\   having none: also on a status that writes nothing
 \ - resting_waits_for_dropbox_without_a_pass, Rust having none
 \ - a_local_change_ends_the_rest, Rust having none: a file moved into the
 \   root while the fake holds the long poll's answer settles, then uploads
@@ -568,22 +570,27 @@ variable WAITING-SEEN           \ the long poll after the backoff ran
    s" []" s" cursor-2" false TEST-DROPBOX:PAGE!
    true BACKOFF-S TEST-DROPBOX:POLL! ;
 
-\ A run whose status in d holds an error for a clean pass to clear,
-\ with the sync root at root and a session on the fake.
-: CYCLE-RUN ( ^ARENA:arena str str -- ^run )
-   {: car d root:str :}
-   d d car STATUS:NEW car RUN-IN-DIR {: x j :}
+\ A run in d on the status s, which holds an error for a clean pass to
+\ clear, with the sync root at root and a session on the fake.
+: CYCLE-RUN-ON ( ^ARENA:arena str str ^STATUS:status -- ^run )
+   {: car d root:str s :}
+   d s car RUN-IN-DIR {: x j :}
    [: BACKOFF-NAP ;] x RUN-WAIT !
    d root CONFIG:>ABS-PATH car CASE-CONFIG {: c :}
    c CONFIG:PREPARE c x RUN-CONFIG !
    x RUN-SESSIONS @ {: sar :}
    sar TEST-CLIENT:OPENED {: k :}
    k TEST-CLIENT:ACCOUNT-OF
-   k EXPECTED sar OWNED-SESSION {: s :}
-   s x RUN-SESSION !
-   s x NEW-LINK x RUN-LINK !
-   JOURNAL x STATUS@ STATUS:ERROR
+   k EXPECTED sar OWNED-SESSION {: o :}
+   o x RUN-SESSION !
+   o x NEW-LINK x RUN-LINK !
+   JOURNAL s STATUS:ERROR
    x ;
+
+\ CYCLE-RUN-ON a status in d.
+: CYCLE-RUN ( ^ARENA:arena str str -- ^run )
+   {: car d root:str :}
+   car d root d car STATUS:NEW CYCLE-RUN-ON ;
 
 : CYCLED-TO-A-STOP ( ^ARENA:arena str str -- )
    {: car d root:str :}
@@ -607,6 +614,53 @@ variable WAITING-SEEN           \ the long poll after the backoff ran
    [: d root CYCLED-TO-A-STOP ;] WITH-CASE
    root FS:REMOVE-TREE
    d FS:REMOVE-TREE ;
+
+\ ---- a failed pass's wait
+
+\ The next API call, a pass's listing, fails.
+: LISTING-503 ( -- ) 503 s" " s" " s" " TEST-DROPBOX:SCRIPT! ;
+
+\ The next upload fails; Dropbox asks for less than the wait.
+: UPLOAD-503 ( -- )
+   s" /2/files/upload" 503 s" Retry-After" s" 1" s" "
+   TEST-DROPBOX:ROUTE-SCRIPT! ;
+
+\ Passes on the status s: two fail listing; the third makes root's folder,
+\ then fails its file's upload; the fourth fails that upload again.
+: WAITS-OVER ( ^ARENA:arena str str ^STATUS:status -- )
+   {: car d root:str s :}
+   car d root s CYCLE-RUN-ON {: x :}
+   [: NAP ;] x RUN-WAIT !  0 NAPS !
+   root s" a" car TEST-CLIENT:INSIDE FS:MAKE-DIR
+   root s" b.txt" car TEST-CLIENT:INSIDE s" local" FS:WRITE-ALL
+   TEST-DROPBOX:RESET LISTING-503 LISTING-503 UPLOAD-503 UPLOAD-503
+   s" []" s" cursor-1" false TEST-DROPBOX:PAGE!
+   AT-SYNCING x AT-SYNCING STEP-TO x AT-SYNCING STEP-TO
+   x AT-SYNCING STEP-TO x AT-SYNCING STEP-TO drop
+   TEST-DROPBOX:SEEN$
+   s" /2/files/list_folder /2/files/list_folder /2/files/list_folder /2/files/create_folder_v2 /2/files/upload /2/files/upload"
+   T$=
+   NAPS @ 4 T= 0 5000 NAPPED= 1 10000 NAPPED=
+   2 5000 NAPPED= 3 10000 NAPPED= ;
+
+\ WAITS-OVER in directories of its own, on the status the quotation makes
+\ from the first.
+: WAITS-OVER-ON ( ^ARENA:arena [ str ^ARENA:arena -- ^STATUS:status ] -- )
+   {: ar q :}
+   ar CASE-DIR {: d:str :}
+   ar CASE-DIR {: root:str :}
+   [: dup d root rot d swap q execute WAITS-OVER ;] WITH-CASE
+   root FS:REMOVE-TREE
+   d FS:REMOVE-TREE ;
+
+: A-FAILED-PASS-THAT-COMPLETED-AN-OPERATION-STARTS-THE-WAIT-OVER
+   ( ^ARENA:arena -- )
+   {: ar :}
+   s" a_failed_pass_that_completed_an_operation_starts_the_wait_over"
+   T-LABEL
+   ar [: STATUS:NEW ;] WAITS-OVER-ON
+   s" a_failed_pass_starts_the_wait_over_on_a_detached_status" T-LABEL
+   ar [: nip STATUS:DETACHED ;] WAITS-OVER-ON ;
 
 \ ---- resting and settling
 
@@ -783,6 +837,7 @@ TASK:SEMAPHORE HELD-POLL
    ar DURABLE-BINDING-IS-REQUIRED-AND-AUTHORITATIVE
    ar REPEATED-LONG-POLL-RETRIES-RETAIN-THE-SESSION-AND-ESCALATE-AFTER-CLEAN-SYNC-PASSES
    ar SYNCING-BACKS-OFF-AND-STOPS-ON-A-REFUSED-REFRESH
+   ar A-FAILED-PASS-THAT-COMPLETED-AN-OPERATION-STARTS-THE-WAIT-OVER
    0 NAPS ! ar RESTING-WAITS-FOR-DROPBOX-WITHOUT-A-PASS
    0 NAPS ! ar A-LOCAL-CHANGE-ENDS-THE-REST
    0 NAPS ! ar A-DUE-WATCH-ENDS-THE-REST
